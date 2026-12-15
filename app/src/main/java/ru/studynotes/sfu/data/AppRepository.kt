@@ -480,7 +480,7 @@ class AppRepository(private val context: Context) {
             lessons = effective.toMutableList()
             lastScheduleSync = syncedAt
         }
-        reconcileHomeworkBindings(subgroup)
+        if (liveOriginals.isNotEmpty()) reconcileHomeworkBindings(subgroup, liveOriginals.maxOf { it.date })
         save()
     }
 
@@ -557,7 +557,7 @@ class AppRepository(private val context: Context) {
         return homework
     }
 
-    private fun reconcileHomeworkBindings(subgroup: Int) {
+    private fun reconcileHomeworkBindings(subgroup: Int, publishedThrough: LocalDate) {
         val schedule = scheduleForSubgroup(subgroup)
         if (schedule.isEmpty()) return
         val now = LocalDateTime.now()
@@ -569,6 +569,7 @@ class AppRepository(private val context: Context) {
             val kind = h.sourceKind ?: return@forEach
             // Do not move an already elapsed deadline to another lesson.
             if (h.targetLessonId != null && h.dueDate?.isBefore(now.toLocalDate()) == true) return@forEach
+            if (h.targetLessonId != null && h.dueDate?.isAfter(publishedThrough) == true) return@forEach
             val existing = schedule.firstOrNull { it.id == h.targetLessonId }
             if (existing != null && LocalDateTime.of(existing.date, existing.start).isBefore(now)) return@forEach
             val source = Lesson(id = h.lessonId, date = h.assignedDate, subject = h.subject,
@@ -613,12 +614,36 @@ class AppRepository(private val context: Context) {
         return homework
     }
 
-    fun updateHomework(id: String, text: String, dueDate: LocalDate?, important: Boolean? = null) {
+    fun canBindHomework(h: Homework): Boolean =
+        (h.sourceSubgroup != null && h.sourceKind != null && h.sourceStart != null) ||
+            (lessonByIdAnySubgroup(h.lessonId) != null && subgroupForLessonId(h.lessonId) != null)
+
+    fun updateHomework(id: String, text: String, dueDate: LocalDate?, important: Boolean? = null,
+                       bindingMode: HomeworkBindingMode? = null) {
         val index = homeworks.indexOfFirst { it.id == id }
-        if (index >= 0) {
-            homeworks[index] = homeworks[index].copy(text = text.trim(), dueDate = dueDate, important = important ?: homeworks[index].important)
-            save()
-        }
+        if (index < 0) return
+        val old = homeworks[index]
+        val mode = bindingMode ?: old.bindingMode
+        require(text.isNotBlank())
+        require(mode != HomeworkBindingMode.MANUAL || (dueDate != null && !dueDate.isBefore(old.assignedDate)))
+        require(mode != HomeworkBindingMode.NEXT_LESSON || canBindHomework(old))
+        val source = lessonByIdAnySubgroup(old.lessonId)
+        val subgroup = old.sourceSubgroup ?: subgroupForLessonId(old.lessonId)
+        val kind = old.sourceKind ?: source?.kind
+        val start = old.sourceStart ?: source?.start
+        val preserve = mode == HomeworkBindingMode.NEXT_LESSON && old.bindingMode == mode
+        val target = if (mode == HomeworkBindingMode.NEXT_LESSON && !preserve && subgroup != null && kind != null && start != null)
+            HomeworkBinding.nextLesson(Lesson(id = old.lessonId, date = old.assignedDate, subject = old.subject,
+                kind = kind, start = start, end = start), scheduleForSubgroup(subgroup)) else null
+        homeworks[index] = old.copy(text = text.trim(), important = important ?: old.important,
+            bindingMode = mode, sourceSubgroup = subgroup, sourceKind = kind, sourceStart = start,
+            dueDate = when (mode) {
+                HomeworkBindingMode.MANUAL -> dueDate
+                HomeworkBindingMode.NO_DEADLINE -> null
+                HomeworkBindingMode.NEXT_LESSON -> if (preserve) old.dueDate else target?.date
+            },
+            targetLessonId = if (preserve) old.targetLessonId else target?.id)
+        save()
     }
 
     fun setHomeworkCompleted(id: String, completed: Boolean) {
