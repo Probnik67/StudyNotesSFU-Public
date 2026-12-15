@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+PKG=ru.studynotes.sfu
+mkdir -p upgrade-output
+trap 'adb logcat -d > upgrade-output/logcat.txt || true' EXIT
+adb shell svc wifi disable
+adb shell svc data disable
+adb install "$LEGACY_APK"
+adb shell dumpsys package "$PKG" | grep 'versionName=0.8.63'
+adb shell am force-stop "$PKG"
+DIR=$(adb shell run-as "$PKG" pwd | tr -d '\r')
+export PHOTO="$DIR/files/upgrade-photo.png"
+python3 - <<'PY'
+import json, os, datetime, base64
+now=datetime.datetime.now().replace(microsecond=0)
+d=now.date().isoformat()
+def lesson(i):
+    return dict(id=f"legacy-{i}",date=d,subject="Legacy chemistry",kind="Practice",start="10:00",end="11:00",room="",teacher="",week="UNKNOWN",source="SFU")
+schedules={"1":[lesson(1)],"2":[lesson(2)]}
+state=dict(currentWeek="UNKNOWN",selectedSubgroup=2,updateChannel="stable",
+    schedulesBySubgroup=schedules,originalSchedulesBySubgroup=schedules,lessons=schedules["2"],
+    notes=[dict(id="legacy-note",lessonId="legacy-1",subject="Legacy chemistry",date=d,createdAt=now.isoformat(),status="FINAL",draftText="legacy draft",finalText="legacy final",images=[os.environ["PHOTO"]],uncertain=[],pageLinks=[],sourceAnchors=[])],
+    homeworks=[dict(id="legacy-hw",lessonId="legacy-1",subject="Legacy chemistry",assignedDate=d,dueDate=(now.date()+datetime.timedelta(days=7)).isoformat(),text="legacy homework",createdAt=now.isoformat(),completed=True,important=True)],
+    lessonNotes={"legacy-1":"legacy lesson note"},lessonNoteDrafts={"legacy-1":"note draft"},
+    homeworkDraftTexts={"legacy-1":"homework draft"},homeworkDraftDueDates={"legacy-1":d},
+    localOpenAiInputTokens=123,localOpenAiCachedInputTokens=12,localOpenAiOutputTokens=45,localOpenAiCostUsd=0.125,
+    openAiBalanceCorrectionUsd=0.5,openAiOperationUsage={"legacy-op":dict(inputTokens=123,cachedInputTokens=12,outputTokens=45,costUsd=0.125)},
+    openAiTopUps=[dict(time=now.isoformat(),amountUsd=2.0)],hobbyRequestEvents=[dict(time=now.isoformat(),seconds=1.5)])
+with open("upgrade-output/legacy-fixture.json","w") as f: json.dump(state,f)
+with open("upgrade-output/photo.png","wb") as f: f.write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="))
+PY
+adb shell run-as "$PKG" mkdir -p files
+adb shell -T run-as "$PKG" sh -c "'cat > files/state.json'" < upgrade-output/legacy-fixture.json
+adb shell -T run-as "$PKG" sh -c "'cat > files/upgrade-photo.png'" < upgrade-output/photo.png
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell dumpsys package "$PKG" | grep 'versionName=0.8.64'
+adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w -r -e class ru.studynotes.sfu.UpgradePersistenceTest "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee upgrade-output/instrumentation.txt
+grep -F 'OK (1 test)' upgrade-output/instrumentation.txt
+adb shell run-as "$PKG" cat files/state.json > upgrade-output/migrated-state.json

@@ -12,8 +12,8 @@ android {
         applicationId = "ru.studynotes.sfu"
         minSdk = 26
         targetSdk = 35
-        versionCode = 90
-        versionName = "0.8.63"
+        versionCode = 91
+        versionName = "0.8.64"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -37,6 +37,8 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")

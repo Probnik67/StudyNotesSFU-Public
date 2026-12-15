@@ -17,6 +17,8 @@ data class OpenAiOperationUsage(val inputTokens: Long, val cachedInputTokens: Lo
 
 class AppRepository(private val context: Context) {
     private val stateFile = File(context.filesDir, "state.json")
+    private val atomicState = android.util.AtomicFile(stateFile)
+    private var stateLoadFailed = false
 
     var lessons: MutableList<Lesson> = mutableListOf()
         private set
@@ -95,7 +97,15 @@ class AppRepository(private val context: Context) {
     val selectedGroupName: String
         get() = "ИТ26-09БЭК (${selectedSubgroup} подгруппа)"
 
-    init { load() }
+    init {
+        load()
+        refreshHomeworkReminders()
+    }
+
+    private fun refreshHomeworkReminders() {
+        runCatching { ru.studynotes.sfu.notifications.HomeworkNotificationWorker.schedule(context.applicationContext, homeworks.toList()) }
+            .onFailure { android.util.Log.w("StudyNotesSFU", "Homework reminder scheduling failed", it) }
+    }
 
     fun setSelectedSubgroup(subgroup: Int) {
         require(subgroup == 1 || subgroup == 2)
@@ -480,6 +490,7 @@ class AppRepository(private val context: Context) {
             lessons = effective.toMutableList()
             lastScheduleSync = syncedAt
         }
+        if (liveOriginals.isNotEmpty()) reconcileHomeworkBindings(subgroup, liveOriginals.maxOf { it.date })
         save()
     }
 
@@ -538,6 +549,56 @@ class AppRepository(private val context: Context) {
 
     fun hasNoNotes(lessonId: String): Boolean = lessonId in noNotesLessonIds
 
+    fun addAutomaticHomework(lesson: Lesson, text: String, important: Boolean = false, bindingMode: HomeworkBindingMode = HomeworkBindingMode.NEXT_LESSON): Homework {
+        require(text.isNotBlank())
+        val subgroup = selectedSubgroup
+        require(scheduleForSubgroup(subgroup).any { it.id == lesson.id })
+        require(bindingMode != HomeworkBindingMode.MANUAL)
+        val target = if (bindingMode == HomeworkBindingMode.NEXT_LESSON) HomeworkBinding.nextLesson(lesson, scheduleForSubgroup(subgroup)) else null
+        val homework = Homework(
+            lessonId = lesson.id, subject = lesson.subject, assignedDate = lesson.date,
+            dueDate = target?.date, text = text.trim(), important = important,
+            bindingMode = bindingMode, sourceSubgroup = subgroup,
+            sourceKind = lesson.kind, sourceStart = lesson.start, targetLessonId = target?.id
+        )
+        noHomeworkLessonIds.remove(lesson.id)
+        homeworks.add(homework)
+        save()
+        return homework
+    }
+
+    private fun reconcileHomeworkBindings(subgroup: Int, publishedThrough: LocalDate) {
+        val schedule = scheduleForSubgroup(subgroup)
+        if (schedule.isEmpty()) return
+        val now = LocalDateTime.now()
+        homeworks.indices.forEach { index ->
+            val h = homeworks[index]
+            if (h.bindingMode != HomeworkBindingMode.NEXT_LESSON ||
+                h.sourceSubgroup != subgroup || h.completed) return@forEach
+            val start = h.sourceStart ?: return@forEach
+            val kind = h.sourceKind ?: return@forEach
+            // Do not move an already elapsed deadline to another lesson.
+            if (h.targetLessonId != null && h.dueDate?.isBefore(now.toLocalDate()) == true) return@forEach
+            if (h.targetLessonId != null && h.dueDate?.isAfter(publishedThrough) == true) return@forEach
+            val existing = schedule.firstOrNull { it.id == h.targetLessonId }
+            if (existing != null && LocalDateTime.of(existing.date, existing.start).isBefore(now)) return@forEach
+            val source = Lesson(id = h.lessonId, date = h.assignedDate, subject = h.subject,
+                kind = kind, start = start, end = start)
+            val target = HomeworkBinding.nextLesson(source, schedule)
+            // Missing data alone is not proof of cancellation; retain a confirmed deadline.
+            if (h.targetLessonId != null && target == null) return@forEach
+            homeworks[index] = h.copy(targetLessonId = target?.id, dueDate = target?.date)
+        }
+    }
+
+    fun forecastHomeworkDate(h: Homework): LocalDate? {
+        val subgroup = h.sourceSubgroup ?: return null
+        return HomeworkForecast.predict(h, originalSchedulesBySubgroup[subgroup].orEmpty(), LocalDate.now())
+    }
+
+    fun homeworkDueForLesson(lessonId: String): List<Homework> =
+        homeworks.filter { it.targetLessonId == lessonId && it.sourceSubgroup == selectedSubgroup }
+
     fun addHomework(lesson: Lesson, text: String, dueDate: LocalDate, important: Boolean = false): Homework {
         noHomeworkLessonIds.remove(lesson.id)
         val homework = Homework(
@@ -570,12 +631,36 @@ class AppRepository(private val context: Context) {
         return homework
     }
 
-    fun updateHomework(id: String, text: String, dueDate: LocalDate, important: Boolean? = null) {
+    fun canBindHomework(h: Homework): Boolean =
+        (h.sourceSubgroup != null && h.sourceKind != null && h.sourceStart != null) ||
+            (lessonByIdAnySubgroup(h.lessonId) != null && subgroupForLessonId(h.lessonId) != null)
+
+    fun updateHomework(id: String, text: String, dueDate: LocalDate?, important: Boolean? = null,
+                       bindingMode: HomeworkBindingMode? = null) {
         val index = homeworks.indexOfFirst { it.id == id }
-        if (index >= 0) {
-            homeworks[index] = homeworks[index].copy(text = text.trim(), dueDate = dueDate, important = important ?: homeworks[index].important)
-            save()
-        }
+        if (index < 0) return
+        val old = homeworks[index]
+        val mode = bindingMode ?: old.bindingMode
+        require(text.isNotBlank())
+        require(mode != HomeworkBindingMode.MANUAL || (dueDate != null && !dueDate.isBefore(old.assignedDate)))
+        require(mode != HomeworkBindingMode.NEXT_LESSON || canBindHomework(old))
+        val source = lessonByIdAnySubgroup(old.lessonId)
+        val subgroup = old.sourceSubgroup ?: subgroupForLessonId(old.lessonId)
+        val kind = old.sourceKind ?: source?.kind
+        val start = old.sourceStart ?: source?.start
+        val preserve = mode == HomeworkBindingMode.NEXT_LESSON && old.bindingMode == mode
+        val target = if (mode == HomeworkBindingMode.NEXT_LESSON && !preserve && subgroup != null && kind != null && start != null)
+            HomeworkBinding.nextLesson(Lesson(id = old.lessonId, date = old.assignedDate, subject = old.subject,
+                kind = kind, start = start, end = start), scheduleForSubgroup(subgroup)) else null
+        homeworks[index] = old.copy(text = text.trim(), important = important ?: old.important,
+            bindingMode = mode, sourceSubgroup = subgroup, sourceKind = kind, sourceStart = start,
+            dueDate = when (mode) {
+                HomeworkBindingMode.MANUAL -> dueDate
+                HomeworkBindingMode.NO_DEADLINE -> null
+                HomeworkBindingMode.NEXT_LESSON -> if (preserve) old.dueDate else target?.date
+            },
+            targetLessonId = if (preserve) old.targetLessonId else target?.id)
+        save()
     }
 
     fun setHomeworkCompleted(id: String, completed: Boolean) {
@@ -750,6 +835,7 @@ class AppRepository(private val context: Context) {
     )
 
     private fun save() {
+        check(!stateLoadFailed) { "Cannot overwrite unreadable saved state" }
         val root = JSONObject()
         root.put("currentWeek", currentWeek.name)
         root.put("lastScheduleSync", lastScheduleSync?.toString())
@@ -848,17 +934,26 @@ class AppRepository(private val context: Context) {
         val homeworkJson = JSONArray()
         homeworks.forEach { h -> homeworkJson.put(JSONObject().apply {
             put("id", h.id); put("lessonId", h.lessonId); put("subject", h.subject); put("assignedDate", h.assignedDate.toString())
-            put("dueDate", h.dueDate.toString()); put("text", h.text); put("createdAt", h.createdAt.toString()); put("completed", h.completed); put("important", h.important)
+            put("bindingMode", h.bindingMode.name); put("sourceSubgroup", h.sourceSubgroup ?: JSONObject.NULL); put("sourceKind", h.sourceKind ?: JSONObject.NULL); put("sourceStart", h.sourceStart?.toString() ?: JSONObject.NULL); put("targetLessonId", h.targetLessonId ?: JSONObject.NULL)
+            put("dueDate", h.dueDate?.toString() ?: JSONObject.NULL); put("text", h.text); put("createdAt", h.createdAt.toString()); put("completed", h.completed); put("important", h.important)
         }) }
         root.put("homeworks", homeworkJson)
 
-        stateFile.writeText(root.toString(2))
+        val stream = atomicState.startWrite()
+        try {
+            stream.write(root.toString(2).toByteArray(Charsets.UTF_8))
+            atomicState.finishWrite(stream)
+        } catch (e: Exception) {
+            atomicState.failWrite(stream)
+            throw e
+        }
+        refreshHomeworkReminders()
     }
 
     private fun load() {
-        if (!stateFile.exists()) return
+        if (!stateFile.exists() && !File(stateFile.path + ".bak").exists()) return
         runCatching {
-            val root = JSONObject(stateFile.readText())
+            val root = JSONObject(String(atomicState.readFully(), Charsets.UTF_8))
             currentWeek = WeekKind.valueOf(root.optString("currentWeek", WeekKind.UNKNOWN.name))
             root.optString("lastScheduleSync").takeIf { it.isNotBlank() && it != "null" }?.let { lastScheduleSync = LocalDateTime.parse(it) }
             backendUrl = root.optString("backendUrl", "https://study-notes-sfu-backend.vercel.app").ifBlank { "https://study-notes-sfu-backend.vercel.app" }
@@ -1091,13 +1186,11 @@ class AppRepository(private val context: Context) {
             val hj = root.optJSONArray("homeworks") ?: JSONArray()
             homeworks = MutableList(hj.length()) { i ->
                 val o = hj.getJSONObject(i)
-                Homework(
-                    id = o.getString("id"), lessonId = o.getString("lessonId"), subject = o.getString("subject"),
-                    assignedDate = LocalDate.parse(o.getString("assignedDate")), dueDate = LocalDate.parse(o.getString("dueDate")),
-                    text = o.optString("text"), createdAt = LocalDateTime.parse(o.optString("createdAt", LocalDateTime.now().toString())),
-                    completed = o.optBoolean("completed", false), important = o.optBoolean("important", false)
-                )
+                HomeworkJson.decode(o)
             }.toMutableList()
+        }.onFailure {
+            stateLoadFailed = true
+            android.util.Log.e("StudyNotesSFU", "Saved state could not be loaded; writes blocked", it)
         }
     }
 }
