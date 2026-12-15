@@ -59,7 +59,7 @@ data class Homework(
     val lessonId: String,
     val subject: String,
     val assignedDate: LocalDate,
-    val dueDate: LocalDate,
+    val dueDate: LocalDate?,
     val text: String,
     val createdAt: LocalDateTime = LocalDateTime.now(),
     val completed: Boolean = false,
