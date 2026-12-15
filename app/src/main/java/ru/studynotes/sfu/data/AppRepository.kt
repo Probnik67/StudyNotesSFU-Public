@@ -480,6 +480,7 @@ class AppRepository(private val context: Context) {
             lessons = effective.toMutableList()
             lastScheduleSync = syncedAt
         }
+        reconcileHomeworkBindings(subgroup)
         save()
     }
 
@@ -537,6 +538,49 @@ class AppRepository(private val context: Context) {
     fun noNotesMarksCount(): Int = noNotesLessonIds.size
 
     fun hasNoNotes(lessonId: String): Boolean = lessonId in noNotesLessonIds
+
+    // The legacy dueDate field is retained until all UI consumers support nullable dates.
+    // For an unresolved automatic assignment, assignedDate is only a storage placeholder.
+    fun addAutomaticHomework(lesson: Lesson, text: String, important: Boolean = false): Homework {
+        require(text.isNotBlank())
+        val subgroup = selectedSubgroup
+        require(scheduleForSubgroup(subgroup).any { it.id == lesson.id })
+        val target = HomeworkBinding.nextLesson(lesson, scheduleForSubgroup(subgroup))
+        val homework = Homework(
+            lessonId = lesson.id, subject = lesson.subject, assignedDate = lesson.date,
+            dueDate = target?.date ?: lesson.date, text = text.trim(), important = important,
+            bindingMode = HomeworkBindingMode.NEXT_LESSON, sourceSubgroup = subgroup,
+            sourceKind = lesson.kind, sourceStart = lesson.start, targetLessonId = target?.id
+        )
+        noHomeworkLessonIds.remove(lesson.id)
+        homeworks.add(homework)
+        save()
+        return homework
+    }
+
+    private fun reconcileHomeworkBindings(subgroup: Int) {
+        val schedule = scheduleForSubgroup(subgroup)
+        if (schedule.isEmpty()) return
+        val now = LocalDateTime.now()
+        homeworks.indices.forEach { index ->
+            val h = homeworks[index]
+            if (h.bindingMode != HomeworkBindingMode.NEXT_LESSON ||
+                h.sourceSubgroup != subgroup || h.completed) return@forEach
+            val start = h.sourceStart ?: return@forEach
+            val kind = h.sourceKind ?: return@forEach
+            // Do not move an already elapsed deadline to another lesson.
+            if (h.targetLessonId != null && h.dueDate.isBefore(now.toLocalDate())) return@forEach
+            val existing = schedule.firstOrNull { it.id == h.targetLessonId }
+            if (existing != null && LocalDateTime.of(existing.date, existing.start).isBefore(now)) return@forEach
+            val source = Lesson(id = h.lessonId, date = h.assignedDate, subject = h.subject,
+                kind = kind, start = start, end = start)
+            val target = HomeworkBinding.nextLesson(source, schedule)
+            homeworks[index] = h.copy(targetLessonId = target?.id, dueDate = target?.date ?: h.assignedDate)
+        }
+    }
+
+    fun homeworkDueForLesson(lessonId: String): List<Homework> =
+        homeworks.filter { it.targetLessonId == lessonId }
 
     fun addHomework(lesson: Lesson, text: String, dueDate: LocalDate, important: Boolean = false): Homework {
         noHomeworkLessonIds.remove(lesson.id)
