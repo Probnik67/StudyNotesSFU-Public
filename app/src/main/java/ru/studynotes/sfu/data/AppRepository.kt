@@ -587,6 +587,11 @@ class AppRepository(private val context: Context) {
         }
     }
 
+    fun forecastHomeworkDate(h: Homework): LocalDate? {
+        val subgroup = h.sourceSubgroup ?: return null
+        return HomeworkForecast.predict(h, originalSchedulesBySubgroup[subgroup].orEmpty(), LocalDate.now())
+    }
+
     fun homeworkDueForLesson(lessonId: String): List<Homework> =
         homeworks.filter { it.targetLessonId == lessonId }
 
