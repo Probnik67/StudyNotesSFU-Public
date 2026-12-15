@@ -890,6 +890,7 @@ private fun LessonActionCard(
     val noNotes = storedNoNotes || justMarkedNoNotes
     val ended = now.isAfter(LocalDateTime.of(lesson.date, lesson.end))
     val homeworks = repository.homeworkForLesson(lesson.id)
+    val dueHomeworks = repository.homeworkDueForLesson(lesson.id).filter { !it.completed }
     val noHomework = repository.hasNoHomework(lesson.id)
     val lessonMemo = repository.lessonNote(lesson.id)
     var showHomeworkDialog by remember(lesson.id) { mutableStateOf(false) }
@@ -1013,6 +1014,13 @@ private fun LessonActionCard(
                 else -> Text("Действия с конспектом станут доступны после окончания пары", fontSize = 12.sp)
             }
 
+            if (dueHomeworks.isNotEmpty()) {
+                Text("К этой паре: ${dueHomeworks.size} ДЗ", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                if (lessonExpanded) dueHomeworks.forEach { h ->
+                    Text(h.text, fontSize = 13.sp)
+                    TextButton(onClick = { repository.setHomeworkCompleted(h.id, true); onRefresh() }) { Text("Выполнено") }
+                }
+            }
             if (lessonExpanded) {
                 Text("Дисциплина: ${lesson.subject} · ${lesson.date.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))}", fontSize = 12.sp)
                 Button(onClick = { showHomeworkDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("Добавить домашнее задание") }
@@ -1158,6 +1166,7 @@ private fun HomeworkForLessonDialog(
     var important by remember(lesson.id) { mutableStateOf(false) }
     var text by remember(lesson.id) { mutableStateOf(savedDraftText) }
     var dueDate by remember(lesson.id) { mutableStateOf(savedDraftDate) }
+    var bindingMode by remember(lesson.id) { mutableStateOf(if (savedDraftDate != null) HomeworkBindingMode.MANUAL else HomeworkBindingMode.NEXT_LESSON) }
     var showCalendar by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val existing = repository.homeworkForLesson(lesson.id)
@@ -1190,7 +1199,7 @@ private fun HomeworkForLessonDialog(
                             Card(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text((if (h.important) "★ " else "") + h.text, fontWeight = FontWeight.SemiBold)
-                                    Text("Срок: ${h.dueDate.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))}", fontSize = 12.sp)
+                                    Text(homeworkDeadlineLabel(h), fontSize = 12.sp)
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         TextButton(onClick = {
                                             repository.setHomeworkCompleted(h.id, !h.completed)
@@ -1200,6 +1209,7 @@ private fun HomeworkForLessonDialog(
                                             editingHomeworkId = h.id
                                             text = h.text
                                             dueDate = h.dueDate
+                                            bindingMode = h.bindingMode
                                             important = h.important
                                             mode = "edit"
                                         }) { Text("Редактировать") }
@@ -1221,7 +1231,19 @@ private fun HomeworkForLessonDialog(
                             hint = "Запиши домашнее задание…",
                             minHeight = 120
                         )
-                        OutlinedButton(onClick = { if (mode == "add") repository.setHomeworkDraft(lesson.id, text, dueDate); showCalendar = true }, Modifier.fillMaxWidth()) {
+                        if (mode == "add") {
+                            HomeworkBindingMode.values().forEach { option ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    RadioButton(selected = bindingMode == option, onClick = { bindingMode = option; error = null })
+                                    Text(when (option) {
+                                        HomeworkBindingMode.NEXT_LESSON -> "К следующей паре"
+                                        HomeworkBindingMode.MANUAL -> "Выбрать дату"
+                                        HomeworkBindingMode.NO_DEADLINE -> "Без срока"
+                                    })
+                                }
+                            }
+                        }
+                        if (bindingMode == HomeworkBindingMode.MANUAL) OutlinedButton(onClick = { if (mode == "add") repository.setHomeworkDraft(lesson.id, text, dueDate); showCalendar = true }, Modifier.fillMaxWidth()) {
                             Icon(Icons.Default.Event, null)
                             Spacer(Modifier.width(6.dp))
                             Text(dueDate?.let { "Срок: ${it.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))}" } ?: "Добавить дату")
@@ -1242,12 +1264,13 @@ private fun HomeworkForLessonDialog(
             if (mode == "add" || mode == "edit") Button(onClick = {
                 when {
                     text.isBlank() -> error = "Запиши домашнее задание."
-                    dueDate == null -> error = "Выбери крайний срок."
+                    bindingMode == HomeworkBindingMode.MANUAL && dueDate == null -> error = "Выбери крайний срок."
                     else -> {
                         if (mode == "edit" && editingHomeworkId != null) {
-                            repository.updateHomework(editingHomeworkId!!, text, dueDate!!, important)
+                            repository.updateHomework(editingHomeworkId!!, text, dueDate ?: lesson.date, important)
                         } else {
-                            repository.addHomework(lesson, text, dueDate!!, important)
+                            if (bindingMode == HomeworkBindingMode.MANUAL) repository.addHomework(lesson, text, dueDate!!, important)
+                            else repository.addAutomaticHomework(lesson, text, important, bindingMode)
                             repository.clearHomeworkDraft(lesson.id)
                         }
                         onChanged()
@@ -1524,9 +1547,10 @@ private fun HomeworkScreen(
         LazyColumn(state = listState, modifier = Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (sorted.isEmpty()) item { Text("Домашних заданий пока нет.") }
             items(sorted, key = { it.id }) { h ->
+                val undated = h.bindingMode == HomeworkBindingMode.NO_DEADLINE || (h.bindingMode == HomeworkBindingMode.NEXT_LESSON && h.targetLessonId == null)
                 val days = ChronoUnit.DAYS.between(today, h.dueDate)
-                val urgency = when { h.completed -> "Выполнено"; days < 0 -> "Просрочено на ${-days} дн."; days == 0L -> "Срок сегодня"; days == 1L -> "Срок завтра"; days <= 2 -> "Срочно · $days дн."; days < 7 -> "Пора ускоряться · $days дн."; else -> "Время есть · $days дн." }
-                val urgencyColor = when { h.completed -> Color.Gray; days <= 2 -> Color(0xFFD32F2F); days < 7 -> Color(0xFFE6A000); else -> Color(0xFF2E7D32) }
+                val urgency = when { h.completed -> "Выполнено"; undated -> if (h.bindingMode == HomeworkBindingMode.NO_DEADLINE) "Без срока" else "Ожидает расписания"; days < 0 -> "Просрочено на ${-days} дн."; days == 0L -> "Срок сегодня"; days == 1L -> "Срок завтра"; days <= 2 -> "Срочно · $days дн."; days < 7 -> "Пора ускоряться · $days дн."; else -> "Время есть · $days дн." }
+                val urgencyColor = when { h.completed || undated -> Color.Gray; days <= 2 -> Color(0xFFD32F2F); days < 7 -> Color(0xFFE6A000); else -> Color(0xFF2E7D32) }
                 val totalDays = ChronoUnit.DAYS.between(h.assignedDate, h.dueDate).coerceAtLeast(1)
                 val remainingFraction = (days.toFloat() / totalDays.toFloat()).coerceIn(0f, 1f)
                 Card(Modifier.fillMaxWidth()) {
@@ -1536,8 +1560,8 @@ private fun HomeworkScreen(
                         }
                         Text(h.text)
                         Text("Задано: ${h.assignedDate.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))}", fontSize = 12.sp)
-                        Text("Сдать до: ${h.dueDate.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))}", fontSize = 12.sp)
-                        LinearProgressIndicator(progress = { if (h.completed) 1f else remainingFraction }, modifier = Modifier.fillMaxWidth(), color = urgencyColor, trackColor = urgencyColor.copy(alpha = 0.15f))
+                        Text(homeworkDeadlineLabel(h), fontSize = 12.sp)
+                        if (!undated) LinearProgressIndicator(progress = { if (h.completed) 1f else remainingFraction }, modifier = Modifier.fillMaxWidth(), color = urgencyColor, trackColor = urgencyColor.copy(alpha = 0.15f))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { repository.setHomeworkCompleted(h.id, !h.completed); onRefresh() }) { Icon(if (h.completed) Icons.Default.Undo else Icons.Default.CheckCircle, null); Spacer(Modifier.width(5.dp)); Text(if (h.completed) "Вернуть" else "Выполнено") }
                             TextButton(onClick = { editingHomework = h }) { Text("Редактировать") }
@@ -3320,3 +3344,9 @@ private fun RefStatRowV2(name:String,value:Float,label:String){
  Column(Modifier.fillMaxWidth().padding(vertical=6.dp)){Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(name,color=RefTextV2,fontSize=12.sp);Text(label,color=RefTextV2,fontSize=12.sp)};LinearProgressIndicator(progress=value,modifier=Modifier.fillMaxWidth().height(7.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(4.dp)),color=RefPurpleV2,trackColor=RefRaisedV2)}
 }
 
+
+private fun homeworkDeadlineLabel(h: Homework): String = when {
+    h.bindingMode == HomeworkBindingMode.NO_DEADLINE -> "Без срока сдачи"
+    h.bindingMode == HomeworkBindingMode.NEXT_LESSON && h.targetLessonId == null -> "Ожидает расписания"
+    else -> "Срок: ${h.dueDate.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))}"
+}
