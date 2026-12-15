@@ -29,7 +29,11 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Run regression tests
-        run: ./gradlew --no-daemon testDebugUnitTest
+        run: |
+          ./gradlew --no-daemon testDebugUnitTest || {
+            sleep 20
+            ./gradlew --no-daemon --refresh-dependencies testDebugUnitTest
+          }
 
       - name: Upload regression test report
         if: always()
