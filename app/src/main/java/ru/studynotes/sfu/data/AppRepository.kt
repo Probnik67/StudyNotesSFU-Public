@@ -541,15 +541,16 @@ class AppRepository(private val context: Context) {
 
     // The legacy dueDate field is retained until all UI consumers support nullable dates.
     // For an unresolved automatic assignment, assignedDate is only a storage placeholder.
-    fun addAutomaticHomework(lesson: Lesson, text: String, important: Boolean = false): Homework {
+    fun addAutomaticHomework(lesson: Lesson, text: String, important: Boolean = false, bindingMode: HomeworkBindingMode = HomeworkBindingMode.NEXT_LESSON): Homework {
         require(text.isNotBlank())
         val subgroup = selectedSubgroup
         require(scheduleForSubgroup(subgroup).any { it.id == lesson.id })
-        val target = HomeworkBinding.nextLesson(lesson, scheduleForSubgroup(subgroup))
+        require(bindingMode != HomeworkBindingMode.MANUAL)
+        val target = if (bindingMode == HomeworkBindingMode.NEXT_LESSON) HomeworkBinding.nextLesson(lesson, scheduleForSubgroup(subgroup)) else null
         val homework = Homework(
             lessonId = lesson.id, subject = lesson.subject, assignedDate = lesson.date,
             dueDate = target?.date ?: lesson.date, text = text.trim(), important = important,
-            bindingMode = HomeworkBindingMode.NEXT_LESSON, sourceSubgroup = subgroup,
+            bindingMode = bindingMode, sourceSubgroup = subgroup,
             sourceKind = lesson.kind, sourceStart = lesson.start, targetLessonId = target?.id
         )
         noHomeworkLessonIds.remove(lesson.id)
