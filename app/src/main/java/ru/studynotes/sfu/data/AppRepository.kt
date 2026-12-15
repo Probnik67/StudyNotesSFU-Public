@@ -848,6 +848,7 @@ class AppRepository(private val context: Context) {
         val homeworkJson = JSONArray()
         homeworks.forEach { h -> homeworkJson.put(JSONObject().apply {
             put("id", h.id); put("lessonId", h.lessonId); put("subject", h.subject); put("assignedDate", h.assignedDate.toString())
+            put("bindingMode", h.bindingMode.name); put("sourceSubgroup", h.sourceSubgroup ?: JSONObject.NULL); put("sourceKind", h.sourceKind ?: JSONObject.NULL); put("sourceStart", h.sourceStart?.toString() ?: JSONObject.NULL); put("targetLessonId", h.targetLessonId ?: JSONObject.NULL)
             put("dueDate", h.dueDate.toString()); put("text", h.text); put("createdAt", h.createdAt.toString()); put("completed", h.completed); put("important", h.important)
         }) }
         root.put("homeworks", homeworkJson)
@@ -1095,7 +1096,12 @@ class AppRepository(private val context: Context) {
                     id = o.getString("id"), lessonId = o.getString("lessonId"), subject = o.getString("subject"),
                     assignedDate = LocalDate.parse(o.getString("assignedDate")), dueDate = LocalDate.parse(o.getString("dueDate")),
                     text = o.optString("text"), createdAt = LocalDateTime.parse(o.optString("createdAt", LocalDateTime.now().toString())),
-                    completed = o.optBoolean("completed", false), important = o.optBoolean("important", false)
+                    completed = o.optBoolean("completed", false), important = o.optBoolean("important", false),
+                    bindingMode = runCatching { HomeworkBindingMode.valueOf(o.optString("bindingMode", "MANUAL")) }.getOrDefault(HomeworkBindingMode.MANUAL),
+                    sourceSubgroup = o.optInt("sourceSubgroup", 0).takeIf { it in 1..2 },
+                    sourceKind = o.optString("sourceKind").takeIf { it.isNotBlank() && it != "null" },
+                    sourceStart = o.optString("sourceStart").takeIf { it.isNotBlank() && it != "null" }?.let { runCatching { LocalTime.parse(it) }.getOrNull() },
+                    targetLessonId = o.optString("targetLessonId").takeIf { it.isNotBlank() && it != "null" }
                 )
             }.toMutableList()
         }
