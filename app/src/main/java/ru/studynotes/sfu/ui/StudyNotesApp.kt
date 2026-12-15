@@ -1574,6 +1574,9 @@ private fun HomeworkScreen(
                         Text(h.text)
                         Text("Задано: ${h.assignedDate.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))}", fontSize = 12.sp)
                         Text(homeworkDeadlineLabel(h), fontSize = 12.sp)
+                        repository.forecastHomeworkDate(h)?.let { forecast ->
+                            Text("Предположительно: ${forecast.format(DateTimeFormatter.ofPattern("d MMMM", Locale("ru")))} · не подтверждено", fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary)
+                        }
                         if (!undated) LinearProgressIndicator(progress = { if (h.completed) 1f else remainingFraction }, modifier = Modifier.fillMaxWidth(), color = urgencyColor, trackColor = urgencyColor.copy(alpha = 0.15f))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { repository.setHomeworkCompleted(h.id, !h.completed); onRefresh() }) { Icon(if (h.completed) Icons.Default.Undo else Icons.Default.CheckCircle, null); Spacer(Modifier.width(5.dp)); Text(if (h.completed) "Вернуть" else "Выполнено") }
