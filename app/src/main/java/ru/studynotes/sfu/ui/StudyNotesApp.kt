@@ -1231,8 +1231,8 @@ private fun HomeworkForLessonDialog(
                             hint = "Запиши домашнее задание…",
                             minHeight = 120
                         )
-                        if (mode == "add") {
-                            HomeworkBindingMode.values().forEach { option ->
+                        if (mode == "add" || mode == "edit") {
+                            HomeworkBindingMode.values().filter { option -> option != HomeworkBindingMode.NEXT_LESSON || mode == "add" || existing.firstOrNull { it.id == editingHomeworkId }?.let { repository.canBindHomework(it) } == true }.forEach { option ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     RadioButton(selected = bindingMode == option, onClick = { bindingMode = option; error = null })
                                     Text(when (option) {
@@ -1264,10 +1264,10 @@ private fun HomeworkForLessonDialog(
             if (mode == "add" || mode == "edit") Button(onClick = {
                 when {
                     text.isBlank() -> error = "Запиши домашнее задание."
-                    bindingMode == HomeworkBindingMode.MANUAL && dueDate == null -> error = "Выбери крайний срок."
+                    bindingMode == HomeworkBindingMode.MANUAL && (dueDate == null || dueDate!!.isBefore(existing.firstOrNull { it.id == editingHomeworkId }?.assignedDate ?: lesson.date)) -> error = "Выбери корректный крайний срок."
                     else -> {
                         if (mode == "edit" && editingHomeworkId != null) {
-                            repository.updateHomework(editingHomeworkId!!, text, dueDate, important)
+                            repository.updateHomework(editingHomeworkId!!, text, dueDate, important, bindingMode)
                         } else {
                             if (bindingMode == HomeworkBindingMode.MANUAL) repository.addHomework(lesson, text, dueDate!!, important)
                             else repository.addAutomaticHomework(lesson, text, important, bindingMode)
@@ -1586,7 +1586,7 @@ private fun HomeworkScreen(
     }
     if (addingHomework) HomeworkCreateDialog(repository, { addingHomework = false }, { addingHomework = false; onRefresh() })
     editingHomework?.let { homework ->
-        HomeworkEditDialog(repository, homework, { editingHomework = null }) { text, dueDate -> repository.updateHomework(homework.id, text, dueDate); editingHomework = null; onRefresh() }
+        HomeworkEditDialog(repository, homework, { editingHomework = null }) { editingHomework = null; onRefresh() }
     }
 }
 
@@ -1681,10 +1681,11 @@ private fun HomeworkEditDialog(
     repository: AppRepository,
     homework: Homework,
     onDismiss: () -> Unit,
-    onSaved: (String, LocalDate?) -> Unit
+    onSaved: () -> Unit
 ) {
     var text by remember(homework.id) { mutableStateOf(homework.text) }
     var dueDate by remember(homework.id) { mutableStateOf(homework.dueDate) }
+    var bindingMode by remember(homework.id) { mutableStateOf(homework.bindingMode) }
     var important by remember(homework.id) { mutableStateOf(homework.important) }
     var showCalendar by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -1703,7 +1704,17 @@ private fun HomeworkEditDialog(
                     hint = "Что нужно сделать…",
                     minHeight = 120
                 )
-                OutlinedButton(onClick = { showCalendar = true }, Modifier.fillMaxWidth()) {
+                HomeworkBindingMode.values().filter { it != HomeworkBindingMode.NEXT_LESSON || repository.canBindHomework(homework) }.forEach { option ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = bindingMode == option, onClick = { bindingMode = option; error = null })
+                        Text(when (option) {
+                            HomeworkBindingMode.MANUAL -> "Выбрать дату"
+                            HomeworkBindingMode.NEXT_LESSON -> "К следующей паре"
+                            HomeworkBindingMode.NO_DEADLINE -> "Без срока"
+                        })
+                    }
+                }
+                if (bindingMode == HomeworkBindingMode.MANUAL) OutlinedButton(onClick = { showCalendar = true }, Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.Event, null)
                     Spacer(Modifier.width(6.dp))
                     Text(dueDate?.let { "Срок: ${it.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))}" } ?: homeworkDeadlineLabel(homework))
@@ -1717,7 +1728,8 @@ private fun HomeworkEditDialog(
         },
         confirmButton = { Button(onClick = {
             if (text.isBlank()) error = "Текст задания не может быть пустым."
-            else { repository.updateHomework(homework.id, text, dueDate, important); onSaved(text, dueDate) }
+            else if (bindingMode == HomeworkBindingMode.MANUAL && (dueDate == null || dueDate!!.isBefore(homework.assignedDate))) error = "Выбери корректный срок."
+            else { repository.updateHomework(homework.id, text, dueDate, important, bindingMode); onSaved() }
         }) { Text("Сохранить") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
