@@ -25,7 +25,7 @@ class HomeworkNotificationWorker(context: Context, params: WorkerParameters) : W
         val stage = inputData.getString("stage") ?: return Result.failure()
         val ctx = applicationContext
         val h = try {
-            val array = JSONObject(File(ctx.filesDir, "state.json").readText()).getJSONArray("homeworks")
+            val array = JSONObject(String(android.util.AtomicFile(File(ctx.filesDir, "state.json")).readFully(), Charsets.UTF_8)).getJSONArray("homeworks")
             (0 until array.length()).map { array.getJSONObject(it) }.firstOrNull { it.optString("id") == id }
         } catch (_: Exception) { return Result.retry() }
         if (h == null || h.optBoolean("completed") || h.optString("dueDate") != date) return Result.success()
@@ -76,7 +76,8 @@ class HomeworkNotificationWorker(context: Context, params: WorkerParameters) : W
                 if (due.isBefore(now.toLocalDate())) return@forEach
                 for (stage in listOf("eve", "day")) {
                     val time = reminderTime(due, stage)
-                    if (time.isBefore(now)) continue
+                    if (stage == "eve" && !now.toLocalDate().isBefore(due)) continue
+                    if (time.isBefore(now) && now.toLocalDate() != time.toLocalDate()) continue
                     val key = key(h.id, due.toString(), stage)
                     if (prefs.getBoolean(key, false)) continue
                     desired.add(key)
