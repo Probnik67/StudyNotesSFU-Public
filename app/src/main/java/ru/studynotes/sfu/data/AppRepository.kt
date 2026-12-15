@@ -17,6 +17,8 @@ data class OpenAiOperationUsage(val inputTokens: Long, val cachedInputTokens: Lo
 
 class AppRepository(private val context: Context) {
     private val stateFile = File(context.filesDir, "state.json")
+    private val atomicState = android.util.AtomicFile(stateFile)
+    private var stateLoadFailed = false
 
     var lessons: MutableList<Lesson> = mutableListOf()
         private set
@@ -583,6 +585,8 @@ class AppRepository(private val context: Context) {
             val source = Lesson(id = h.lessonId, date = h.assignedDate, subject = h.subject,
                 kind = kind, start = start, end = start)
             val target = HomeworkBinding.nextLesson(source, schedule)
+            // Missing data alone is not proof of cancellation; retain a confirmed deadline.
+            if (h.targetLessonId != null && target == null) return@forEach
             homeworks[index] = h.copy(targetLessonId = target?.id, dueDate = target?.date)
         }
     }
@@ -593,7 +597,7 @@ class AppRepository(private val context: Context) {
     }
 
     fun homeworkDueForLesson(lessonId: String): List<Homework> =
-        homeworks.filter { it.targetLessonId == lessonId }
+        homeworks.filter { it.targetLessonId == lessonId && it.sourceSubgroup == selectedSubgroup }
 
     fun addHomework(lesson: Lesson, text: String, dueDate: LocalDate, important: Boolean = false): Homework {
         noHomeworkLessonIds.remove(lesson.id)
@@ -831,6 +835,7 @@ class AppRepository(private val context: Context) {
     )
 
     private fun save() {
+        check(!stateLoadFailed) { "Cannot overwrite unreadable saved state" }
         val root = JSONObject()
         root.put("currentWeek", currentWeek.name)
         root.put("lastScheduleSync", lastScheduleSync?.toString())
@@ -934,14 +939,21 @@ class AppRepository(private val context: Context) {
         }) }
         root.put("homeworks", homeworkJson)
 
-        stateFile.writeText(root.toString(2))
+        val stream = atomicState.startWrite()
+        try {
+            stream.write(root.toString(2).toByteArray(Charsets.UTF_8))
+            atomicState.finishWrite(stream)
+        } catch (e: Exception) {
+            atomicState.failWrite(stream)
+            throw e
+        }
         refreshHomeworkReminders()
     }
 
     private fun load() {
-        if (!stateFile.exists()) return
+        if (!stateFile.exists() && !File(stateFile.path + ".bak").exists()) return
         runCatching {
-            val root = JSONObject(stateFile.readText())
+            val root = JSONObject(String(atomicState.readFully(), Charsets.UTF_8))
             currentWeek = WeekKind.valueOf(root.optString("currentWeek", WeekKind.UNKNOWN.name))
             root.optString("lastScheduleSync").takeIf { it.isNotBlank() && it != "null" }?.let { lastScheduleSync = LocalDateTime.parse(it) }
             backendUrl = root.optString("backendUrl", "https://study-notes-sfu-backend.vercel.app").ifBlank { "https://study-notes-sfu-backend.vercel.app" }
@@ -1186,6 +1198,9 @@ class AppRepository(private val context: Context) {
                     targetLessonId = o.optString("targetLessonId").takeIf { it.isNotBlank() && it != "null" }
                 )
             }.toMutableList()
+        }.onFailure {
+            stateLoadFailed = true
+            android.util.Log.e("StudyNotesSFU", "Saved state could not be loaded; writes blocked", it)
         }
     }
 }
