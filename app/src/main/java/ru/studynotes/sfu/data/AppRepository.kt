@@ -95,7 +95,15 @@ class AppRepository(private val context: Context) {
     val selectedGroupName: String
         get() = "ИТ26-09БЭК (${selectedSubgroup} подгруппа)"
 
-    init { load() }
+    init {
+        load()
+        refreshHomeworkReminders()
+    }
+
+    private fun refreshHomeworkReminders() {
+        runCatching { ru.studynotes.sfu.notifications.HomeworkNotificationWorker.schedule(context.applicationContext, homeworks.toList()) }
+            .onFailure { android.util.Log.w("StudyNotesSFU", "Homework reminder scheduling failed", it) }
+    }
 
     fun setSelectedSubgroup(subgroup: Int) {
         require(subgroup == 1 || subgroup == 2)
@@ -922,6 +930,7 @@ class AppRepository(private val context: Context) {
         root.put("homeworks", homeworkJson)
 
         stateFile.writeText(root.toString(2))
+        refreshHomeworkReminders()
     }
 
     private fun load() {
