@@ -52,6 +52,8 @@ data class Note(
     val status: NoteStatus = NoteStatus.LOCAL
 )
 
+enum class HomeworkBindingMode { MANUAL, NEXT_LESSON, NO_DEADLINE }
+
 data class Homework(
     val id: String = UUID.randomUUID().toString(),
     val lessonId: String,
@@ -61,5 +63,10 @@ data class Homework(
     val text: String,
     val createdAt: LocalDateTime = LocalDateTime.now(),
     val completed: Boolean = false,
-    val important: Boolean = false
+    val important: Boolean = false,
+    val bindingMode: HomeworkBindingMode = HomeworkBindingMode.MANUAL,
+    val sourceSubgroup: Int? = null,
+    val sourceKind: String? = null,
+    val sourceStart: LocalTime? = null,
+    val targetLessonId: String? = null
 )
