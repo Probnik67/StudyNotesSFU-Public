@@ -539,8 +539,6 @@ class AppRepository(private val context: Context) {
 
     fun hasNoNotes(lessonId: String): Boolean = lessonId in noNotesLessonIds
 
-    // The legacy dueDate field is retained until all UI consumers support nullable dates.
-    // For an unresolved automatic assignment, assignedDate is only a storage placeholder.
     fun addAutomaticHomework(lesson: Lesson, text: String, important: Boolean = false, bindingMode: HomeworkBindingMode = HomeworkBindingMode.NEXT_LESSON): Homework {
         require(text.isNotBlank())
         val subgroup = selectedSubgroup
@@ -549,7 +547,7 @@ class AppRepository(private val context: Context) {
         val target = if (bindingMode == HomeworkBindingMode.NEXT_LESSON) HomeworkBinding.nextLesson(lesson, scheduleForSubgroup(subgroup)) else null
         val homework = Homework(
             lessonId = lesson.id, subject = lesson.subject, assignedDate = lesson.date,
-            dueDate = target?.date ?: lesson.date, text = text.trim(), important = important,
+            dueDate = target?.date, text = text.trim(), important = important,
             bindingMode = bindingMode, sourceSubgroup = subgroup,
             sourceKind = lesson.kind, sourceStart = lesson.start, targetLessonId = target?.id
         )
@@ -570,13 +568,13 @@ class AppRepository(private val context: Context) {
             val start = h.sourceStart ?: return@forEach
             val kind = h.sourceKind ?: return@forEach
             // Do not move an already elapsed deadline to another lesson.
-            if (h.targetLessonId != null && h.dueDate.isBefore(now.toLocalDate())) return@forEach
+            if (h.targetLessonId != null && h.dueDate?.isBefore(now.toLocalDate()) == true) return@forEach
             val existing = schedule.firstOrNull { it.id == h.targetLessonId }
             if (existing != null && LocalDateTime.of(existing.date, existing.start).isBefore(now)) return@forEach
             val source = Lesson(id = h.lessonId, date = h.assignedDate, subject = h.subject,
                 kind = kind, start = start, end = start)
             val target = HomeworkBinding.nextLesson(source, schedule)
-            homeworks[index] = h.copy(targetLessonId = target?.id, dueDate = target?.date ?: h.assignedDate)
+            homeworks[index] = h.copy(targetLessonId = target?.id, dueDate = target?.date)
         }
     }
 
@@ -615,7 +613,7 @@ class AppRepository(private val context: Context) {
         return homework
     }
 
-    fun updateHomework(id: String, text: String, dueDate: LocalDate, important: Boolean? = null) {
+    fun updateHomework(id: String, text: String, dueDate: LocalDate?, important: Boolean? = null) {
         val index = homeworks.indexOfFirst { it.id == id }
         if (index >= 0) {
             homeworks[index] = homeworks[index].copy(text = text.trim(), dueDate = dueDate, important = important ?: homeworks[index].important)
@@ -894,7 +892,7 @@ class AppRepository(private val context: Context) {
         homeworks.forEach { h -> homeworkJson.put(JSONObject().apply {
             put("id", h.id); put("lessonId", h.lessonId); put("subject", h.subject); put("assignedDate", h.assignedDate.toString())
             put("bindingMode", h.bindingMode.name); put("sourceSubgroup", h.sourceSubgroup ?: JSONObject.NULL); put("sourceKind", h.sourceKind ?: JSONObject.NULL); put("sourceStart", h.sourceStart?.toString() ?: JSONObject.NULL); put("targetLessonId", h.targetLessonId ?: JSONObject.NULL)
-            put("dueDate", h.dueDate.toString()); put("text", h.text); put("createdAt", h.createdAt.toString()); put("completed", h.completed); put("important", h.important)
+            put("dueDate", h.dueDate?.toString() ?: JSONObject.NULL); put("text", h.text); put("createdAt", h.createdAt.toString()); put("completed", h.completed); put("important", h.important)
         }) }
         root.put("homeworks", homeworkJson)
 
@@ -1139,7 +1137,7 @@ class AppRepository(private val context: Context) {
                 val o = hj.getJSONObject(i)
                 Homework(
                     id = o.getString("id"), lessonId = o.getString("lessonId"), subject = o.getString("subject"),
-                    assignedDate = LocalDate.parse(o.getString("assignedDate")), dueDate = LocalDate.parse(o.getString("dueDate")),
+                    assignedDate = LocalDate.parse(o.getString("assignedDate")), dueDate = if (o.optString("bindingMode") == "NO_DEADLINE" || (o.optString("bindingMode") == "NEXT_LESSON" && (o.isNull("targetLessonId") || o.optString("targetLessonId").isBlank()))) null else o.optString("dueDate").takeIf { it.isNotBlank() && it != "null" }?.let { LocalDate.parse(it) },
                     text = o.optString("text"), createdAt = LocalDateTime.parse(o.optString("createdAt", LocalDateTime.now().toString())),
                     completed = o.optBoolean("completed", false), important = o.optBoolean("important", false),
                     bindingMode = runCatching { HomeworkBindingMode.valueOf(o.optString("bindingMode", "MANUAL")) }.getOrDefault(HomeworkBindingMode.MANUAL),
