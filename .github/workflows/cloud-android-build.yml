@@ -28,6 +28,17 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
+      - name: Run regression tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Upload regression test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-test-report
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+
       - name: Build debug APK
         run: ./gradlew --no-daemon assembleDebug
 
