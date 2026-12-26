@@ -49,7 +49,9 @@ data class Note(
     val uncertainRanges: List<UncertainRange> = emptyList(),
     val pageLinks: List<PageLink> = emptyList(),
     val sourceAnchors: List<SourceAnchor> = emptyList(),
-    val status: NoteStatus = NoteStatus.LOCAL
+    val status: NoteStatus = NoteStatus.LOCAL,
+    val ocrMode: String = "",
+    val scientificVerification: ScientificVerification? = null
 )
 
 enum class HomeworkBindingMode { MANUAL, NEXT_LESSON, NO_DEADLINE }
@@ -70,3 +72,4 @@ data class Homework(
     val sourceStart: LocalTime? = null,
     val targetLessonId: String? = null
 )
+

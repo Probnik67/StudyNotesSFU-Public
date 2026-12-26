@@ -33,10 +33,12 @@ fun normalizedUncertainRanges(text: String, ranges: List<UncertainRange>): List<
     return merged
 }
 
-class UncertainHighlightTransformation(private val ranges: List<UncertainRange>) : VisualTransformation {
+class UncertainHighlightTransformation(
+    private val ranges: List<UncertainRange>, private val expandWords: Boolean = true
+) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val b = AnnotatedString.Builder(text)
-        normalizedUncertainRanges(text.text, ranges).forEach { r ->
+        (if (expandWords) normalizedUncertainRanges(text.text, ranges) else ranges).forEach { r ->
             val s = r.start.coerceIn(0, text.length)
             val e = r.end.coerceIn(s, text.length)
             if (s < e) b.addStyle(

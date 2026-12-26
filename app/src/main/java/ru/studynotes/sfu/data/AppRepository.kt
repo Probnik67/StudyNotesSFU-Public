@@ -765,6 +765,8 @@ class AppRepository(private val context: Context) {
         val out = StringBuilder()
         val newLinks = mutableListOf<PageLink>()
         val newAnchors = mutableListOf<SourceAnchor>()
+        val newUncertain = mutableListOf<UncertainRange>()
+        var newScience = note.scientificVerification?.copy(active = false)
         newPaths.forEachIndexed { index, path ->
             val chunk = chunks.getValue(path)
             if (index > 0) out.append("\n\n")
@@ -772,6 +774,18 @@ class AppRepository(private val context: Context) {
             out.append(chunk.text)
             val newEnd = out.length
             newLinks += PageLink(path, newStart, newEnd)
+            val leadingTrim = note.draftText.substring(chunk.start, chunk.end).indexOf(chunk.text).coerceAtLeast(0)
+            val originalStart = chunk.start + leadingTrim
+            val originalEnd = originalStart + chunk.text.length
+            note.uncertainRanges.filter { it.start >= originalStart && it.end <= originalEnd && it.start < it.end }.forEach { r ->
+                newUncertain += UncertainRange(newStart + r.start - originalStart, newStart + r.end - originalStart)
+            }
+            note.scientificVerification?.takeIf {
+                it.imagePath == path && it.matches(note.draftText) && it.textStart >= originalStart && it.textEnd <= originalEnd
+            }?.let {
+                newScience = it.copy(textStart = newStart + it.textStart - originalStart,
+                    textEnd = newStart + it.textEnd - originalStart)
+            }
             note.sourceAnchors.filter { it.imagePath == path }.forEach { a ->
                 val relStart = (a.textStart - chunk.start).coerceAtLeast(0)
                 val relEnd = (a.textEnd - chunk.start).coerceAtLeast(relStart)
@@ -781,7 +795,10 @@ class AppRepository(private val context: Context) {
                 )
             }
         }
-        updateNote(noteId) { it.copy(imagePaths = newPaths, draftText = out.toString(), pageLinks = newLinks, sourceAnchors = newAnchors) }
+        val newText = out.toString()
+        val checkedScience = newScience?.let { if (it.matches(newText)) it else it.copy(active = false) }
+        updateNote(noteId) { it.copy(imagePaths = newPaths, draftText = newText, pageLinks = newLinks,
+            sourceAnchors = newAnchors, uncertainRanges = newUncertain, scientificVerification = checkedScience) }
     }
 
     fun updateDraft(
@@ -789,19 +806,27 @@ class AppRepository(private val context: Context) {
         text: String,
         uncertain: List<UncertainRange>,
         pageLinks: List<PageLink>,
-        sourceAnchors: List<SourceAnchor>
+        sourceAnchors: List<SourceAnchor>,
+        ocrMode: String = "",
+        scientificVerification: ScientificVerification? = null
     ) = updateNote(noteId) { n ->
         n.copy(
             draftText = text,
             uncertainRanges = uncertain,
             pageLinks = pageLinks,
             sourceAnchors = sourceAnchors,
-            status = NoteStatus.DRAFT_READY
+            status = NoteStatus.DRAFT_READY,
+            ocrMode = ocrMode,
+            scientificVerification = scientificVerification
         )
     }
 
-    fun saveEditedDraft(noteId: String, text: String, uncertain: List<UncertainRange>, sourceAnchors: List<SourceAnchor>) =
-        updateNote(noteId) { n -> n.copy(draftText = text, uncertainRanges = uncertain, sourceAnchors = sourceAnchors) }
+    fun saveEditedDraft(noteId: String, text: String, uncertain: List<UncertainRange>, sourceAnchors: List<SourceAnchor>,
+                        scientificVerification: ScientificVerification? = null) =
+        updateNote(noteId) { n ->
+            n.copy(draftText = text, uncertainRanges = uncertain, sourceAnchors = sourceAnchors,
+                scientificVerification = scientificVerification ?: n.scientificVerification?.afterEdit(n.draftText, text))
+        }
 
     fun makeFinal(noteId: String, text: String) = updateNote(noteId) { n ->
         n.copy(finalText = text, uncertainRanges = emptyList(), status = NoteStatus.FINAL)
@@ -924,6 +949,8 @@ class AppRepository(private val context: Context) {
         notes.forEach { n -> notesJson.put(JSONObject().apply {
             put("id", n.id); put("lessonId", n.lessonId); put("subject", n.subject); put("date", n.date.toString())
             put("createdAt", n.createdAt.toString()); put("status", n.status.name); put("draftText", n.draftText); put("finalText", n.finalText)
+            put("ocrMode", n.ocrMode)
+            n.scientificVerification?.let { put("scientificVerification", ScientificVerificationCodec.toJson(it)) }
             put("images", JSONArray(n.imagePaths))
             put("uncertain", JSONArray().apply { n.uncertainRanges.forEach { r -> put(JSONObject().put("start", r.start).put("end", r.end)) } })
             put("pageLinks", JSONArray().apply { n.pageLinks.forEach { p -> put(JSONObject().put("imagePath", p.imagePath).put("textStart", p.textStart).put("textEnd", p.textEnd)) } })
@@ -1172,14 +1199,18 @@ class AppRepository(private val context: Context) {
                 val uncertain = o.optJSONArray("uncertain") ?: JSONArray()
                 val pageLinks = o.optJSONArray("pageLinks") ?: JSONArray()
                 val sourceAnchors = o.optJSONArray("sourceAnchors") ?: JSONArray()
+                val imagePaths = List(images.length()) { images.getString(it) }
+                val draftText = o.optString("draftText")
                 Note(
                     id = o.getString("id"), lessonId = if (o.isNull("lessonId")) null else o.optString("lessonId").takeIf { it.isNotBlank() && it != "null" },
                     subject = o.getString("subject"), date = LocalDate.parse(o.getString("date")), createdAt = LocalDateTime.parse(o.getString("createdAt")),
-                    imagePaths = List(images.length()) { images.getString(it) }, draftText = o.optString("draftText"), finalText = o.optString("finalText"),
+                    imagePaths = imagePaths, draftText = draftText, finalText = o.optString("finalText"),
                     uncertainRanges = List(uncertain.length()) { j -> uncertain.getJSONObject(j).let { UncertainRange(it.getInt("start"), it.getInt("end")) } },
                     pageLinks = List(pageLinks.length()) { j -> pageLinks.getJSONObject(j).let { PageLink(it.getString("imagePath"), it.getInt("textStart"), it.getInt("textEnd")) } },
                     sourceAnchors = List(sourceAnchors.length()) { j -> sourceAnchors.getJSONObject(j).let { SourceAnchor(it.getString("imagePath"), it.getInt("textStart"), it.getInt("textEnd"), it.optInt("yTop", 0), it.optInt("yBottom", 1000)) } },
-                    status = NoteStatus.valueOf(o.optString("status", NoteStatus.LOCAL.name))
+                    status = NoteStatus.valueOf(o.optString("status", NoteStatus.LOCAL.name)),
+                    ocrMode = o.optString("ocrMode"),
+                    scientificVerification = ScientificVerificationCodec.fromStorage(o.optJSONObject("scientificVerification"), draftText, imagePaths)
                 )
             }.toMutableList()
 

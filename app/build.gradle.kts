@@ -12,8 +12,8 @@ android {
         applicationId = "ru.studynotes.sfu"
         minSdk = 26
         targetSdk = 35
-        versionCode = 91
-        versionName = "0.8.64"
+        versionCode = 92
+        versionName = "0.8.65"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -90,3 +90,4 @@ android {
         }
     }
 }
+

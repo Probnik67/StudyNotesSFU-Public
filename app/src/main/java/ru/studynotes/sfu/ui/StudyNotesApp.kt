@@ -2373,7 +2373,8 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
                         repository.recordCloudRequest((System.nanoTime() - started) / 1_000_000_000.0)
                         result.onSuccess { draft ->
                             repository.recordOpenAiOperationUsage(draft.operationId, draft.usage.inputTokens, draft.usage.cachedInputTokens, draft.usage.outputTokens, draft.usage.costUsd)
-                            repository.updateDraft(noteId, draft.text, emptyList(), draft.pageLinks, draft.sourceAnchors)
+                            repository.updateDraft(noteId, draft.text, draft.uncertainRanges, draft.pageLinks, draft.sourceAnchors,
+                                draft.ocrMode, draft.scientificVerification)
                             refreshNote()
                             info = "Черновик готов. Стоимость анализа: ${formatUsd(draft.usage.costUsd)}"
                         }.onFailure { error ->
@@ -2426,7 +2427,8 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
                         repository.recordCloudRequest((System.nanoTime() - started) / 1_000_000_000.0)
                         result.onSuccess { draft ->
                             repository.recordOpenAiOperationUsage(draft.operationId, draft.usage.inputTokens, draft.usage.cachedInputTokens, draft.usage.outputTokens, draft.usage.costUsd)
-                            repository.updateDraft(noteId, draft.text, emptyList(), draft.pageLinks, draft.sourceAnchors)
+                            repository.updateDraft(noteId, draft.text, draft.uncertainRanges, draft.pageLinks, draft.sourceAnchors,
+                                draft.ocrMode, draft.scientificVerification)
                             refreshNote()
                             info = "Черновик перераспознан. Стоимость анализа: ${formatUsd(draft.usage.costUsd)}"
                         }.onFailure { error ->
@@ -2463,9 +2465,17 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
     }
     var note by remember(noteId) { mutableStateOf(initialNote) }
     var field by remember(note.id) {
-        mutableStateOf(TextFieldValue(repairPhysicalWordBreaks(note.finalText.ifBlank { note.draftText })) )
+        val raw = note.finalText.ifBlank { note.draftText }
+        mutableStateOf(TextFieldValue(if (note.ocrMode == "contextual") raw else repairPhysicalWordBreaks(raw)))
     }
     var sourceAnchors by remember(note.id) { mutableStateOf(note.sourceAnchors) }
+    var uncertain by remember(note.id) {
+        mutableStateOf(if (note.ocrMode == "contextual")
+            adjustUncertainRanges(note.draftText, field.text, note.uncertainRanges) else emptyList())
+    }
+    var scientificVerification by remember(note.id) {
+        mutableStateOf(note.scientificVerification?.afterEdit(note.draftText, field.text))
+    }
     var selectedImage by remember { mutableStateOf(note.imagePaths.firstOrNull()) }
     var message by remember { mutableStateOf<String?>(null) }
     var syncingFinal by remember { mutableStateOf(false) }
@@ -2582,25 +2592,66 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            scientificVerification?.let { verification ->
+                val isCurrent = verification.matches(field.text)
+                val pageNumber = note.imagePaths.indexOf(verification.imagePath) + 1
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val heading = when {
+                            !isCurrent -> "Источники предыдущей проверки"
+                            verification.status == "applied" -> "Уточнено по научному источнику"
+                            verification.status == "confirmed_existing" -> "Подтверждено научным источником"
+                            else -> "Научная проверка: требуется сверка"
+                        }
+                        Text(heading, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = (if (pageNumber > 0) "Стр. ${pageNumber}: " else "") + verification.excerpt,
+                            modifier = if (isCurrent) Modifier.clickable {
+                                field = field.copy(selection = androidx.compose.ui.text.TextRange(verification.textStart, verification.textEnd))
+                            } else Modifier,
+                            fontSize = 12.sp, maxLines = 2,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            verification.sources.forEachIndexed { index, source ->
+                                TextButton(
+                                    onClick = {
+                                        if (ScientificVerificationCodec.isSafeHttps(source.url)) {
+                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source.url))) }
+                                                .onFailure { message = "Не удалось открыть источник" }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Источник ${index + 1}: ${source.title}", fontSize = 11.sp, maxLines = 2) }
+                            }
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = field,
                 onValueChange = { nv ->
-                    val repaired = repairPhysicalWordBreaks(nv.text)
+                    val repaired = if (note.ocrMode == "contextual") nv.text else repairPhysicalWordBreaks(nv.text)
                     val selection = nv.selection.start.coerceAtMost(repaired.length)
                     val fixedValue = if (repaired == nv.text) nv else TextFieldValue(repaired, androidx.compose.ui.text.TextRange(selection))
                     val newAnchors = adjustSourceAnchors(field.text, fixedValue.text, sourceAnchors)
+                    uncertain = adjustUncertainRanges(field.text, fixedValue.text, uncertain)
+                    scientificVerification = scientificVerification?.afterEdit(field.text, fixedValue.text)
                     field = fixedValue
                     sourceAnchors = newAnchors
                     selectedImage = imageForCursor(fixedValue.selection.start)
                 },
                 modifier = Modifier.fillMaxWidth().weight(1f),
-                visualTransformation = VisualTransformation.None,
+                visualTransformation = if (note.ocrMode == "contextual" && !isFinal)
+                    UncertainHighlightTransformation(uncertain, expandWords = false)
+                    else VisualTransformation.None,
                 label = { Text("Текст конспекта") }
             )
             message?.let { Text(it, fontSize = 11.sp, maxLines = 2) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
-                    repository.saveEditedDraft(noteId, field.text, emptyList(), sourceAnchors)
+                    repository.saveEditedDraft(noteId, field.text, uncertain, sourceAnchors, scientificVerification)
                     note = repository.noteById(noteId)!!
                     message = "Черновик сохранён"
                 }, Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Сохранить") }

@@ -32,7 +32,9 @@ class AiBackendClient(private val baseUrl: String) {
         val pageLinks: List<PageLink>,
         val sourceAnchors: List<SourceAnchor>,
         val operationId: String,
-        val usage: UsageInfo
+        val usage: UsageInfo,
+        val ocrMode: String = "",
+        val scientificVerification: ScientificVerification? = null
     )
 
     class BillableAnalyzeException(
@@ -91,31 +93,54 @@ class AiBackendClient(private val baseUrl: String) {
         }
         onProgress("Получение черновика…")
 
-        val normalized = normalizeHyphenatedLineBreaks(root.getString("draftText"))
+        val rawText = root.getString("draftText")
+        val ocrMode = root.optString("ocrMode")
+        val contextual = ocrMode == "contextual"
+        // New drafts are already normalized by OCR. Never reinterpret formula punctuation on the client.
+        val normalized = if (contextual) NormalizedText(rawText, IntArray(rawText.length + 1) { it })
+            else normalizeHyphenatedLineBreaks(rawText)
         val text = normalized.text
+        fun offset(value: Int): Int? = pythonOffsetToUtf16(rawText, value)?.let {
+            remapOffset(normalized.offsetMap, it)
+        }
         val uncertainJson = root.optJSONArray("uncertain") ?: JSONArray()
         val pageLinksJson = root.optJSONArray("pageLinks") ?: JSONArray()
         val anchorsJson = root.optJSONArray("sourceAnchors") ?: JSONArray()
-        val uncertain = emptyList<UncertainRange>()
-        val pageLinks = List(pageLinksJson.length()) { i ->
-            val o = pageLinksJson.getJSONObject(i)
-            val pageIndex = o.getInt("pageIndex")
-            PageLink(
-                note.imagePaths.getOrElse(pageIndex) { note.imagePaths.first() },
-                remapOffset(normalized.offsetMap, o.getInt("textStart")),
-                remapOffset(normalized.offsetMap, o.getInt("textEnd"))
-            )
+        val uncertain = if (contextual) (0 until uncertainJson.length()).mapNotNull { i ->
+            val o = uncertainJson.optJSONObject(i) ?: return@mapNotNull null
+            val a = offset(o.optInt("start", -1)) ?: return@mapNotNull null
+            val b = offset(o.optInt("end", -1)) ?: return@mapNotNull null
+            if (a < b) UncertainRange(a, b) else null
+        } else emptyList()
+        val pageLinks = (0 until pageLinksJson.length()).mapNotNull { i ->
+            val o = pageLinksJson.optJSONObject(i) ?: return@mapNotNull null
+            val pageIndex = o.optInt("pageIndex", -1)
+            val path = note.imagePaths.getOrNull(pageIndex) ?: return@mapNotNull null
+            val rawStart = o.optInt("textStart", -1)
+            val rawEnd = o.optInt("textEnd", -1)
+            val a = offset(rawStart) ?: return@mapNotNull null
+            // Backend's pageLinks end is inclusive; new contextual chunks use half-open ranges.
+            // Separators between pages are two newlines, including for an empty page.
+            val nextStart = pageLinksJson.optJSONObject(i + 1)?.optInt("textStart", -1)
+            val count = rawText.codePointCount(0, rawText.length)
+            val end = if (contextual && rawEnd >= rawStart && rawEnd <= count) {
+                val limit = if (nextStart != null && nextStart.toLong() >= rawStart.toLong() + 2 && nextStart <= count) nextStart - 2 else count
+                (rawEnd.toLong() + 1).coerceIn(rawStart.toLong(), minOf(count, limit).toLong()).toInt()
+            } else rawEnd
+            val b = offset(end) ?: return@mapNotNull null
+            if (a <= b) PageLink(path, a, b) else null
         }
-        val sourceAnchors = List(anchorsJson.length()) { i ->
-            val o = anchorsJson.getJSONObject(i)
-            val pageIndex = o.getInt("pageIndex")
-            SourceAnchor(
-                note.imagePaths.getOrElse(pageIndex) { note.imagePaths.first() },
-                remapOffset(normalized.offsetMap, o.getInt("textStart")),
-                remapOffset(normalized.offsetMap, o.getInt("textEnd")),
-                o.optInt("yTop", 0),
-                o.optInt("yBottom", 1000)
-            )
+        val sourceAnchors = (0 until anchorsJson.length()).mapNotNull { i ->
+            val o = anchorsJson.optJSONObject(i) ?: return@mapNotNull null
+            val path = note.imagePaths.getOrNull(o.optInt("pageIndex", -1)) ?: return@mapNotNull null
+            val a = offset(o.optInt("textStart", -1)) ?: return@mapNotNull null
+            val b = offset(o.optInt("textEnd", -1)) ?: return@mapNotNull null
+            val top = o.optInt("yTop", 0).coerceIn(0, 1000)
+            val bottom = o.optInt("yBottom", 1000).coerceIn(0, 1000)
+            if (a < b && top < bottom) SourceAnchor(path, a, b, top, bottom) else null
+        }
+        val science = ScientificVerificationCodec.fromBackend(root, note.imagePaths, rawText, text) {
+            remapOffset(normalized.offsetMap, it)
         }
         return DraftResult(
             text,
@@ -123,7 +148,9 @@ class AiBackendClient(private val baseUrl: String) {
             pageLinks,
             sourceAnchors,
             root.optString("operationId", operationId).ifBlank { operationId },
-            parseUsage(root.optJSONObject("usage"))
+            parseUsage(root.optJSONObject("usage")),
+            ocrMode,
+            science
         )
     }
 
@@ -413,3 +440,4 @@ class AiBackendClient(private val baseUrl: String) {
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
 }
+
