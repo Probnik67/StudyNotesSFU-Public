@@ -1,14 +1,14 @@
-name: Signed OCR Test Release 0.8.68 (certificate check)
+name: Signed OCR Test Release 0.8.69 (certificate check)
 on:
   push:
-    branches: [feature/ocr-diagnostics-v0868]
+    branches: [feature/editor-layout-v0869]
     paths: ['.github/workflows/ocr-test-release.yml']
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: studynotes-ocr-test-release-0868
+  group: studynotes-ocr-test-release-0869
   cancel-in-progress: false
 
 jobs:
@@ -40,8 +40,22 @@ jobs:
   sign-and-publish:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
+      - name: Require migration and compact editor UI checks before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_id=""
+          for _ in {1..12}; do
+            run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&event=push" --jq '.workflow_runs[] | select(.name == "Android Upgrade Integration") | .id' | head -n 1)"
+            if [ -n "$run_id" ]; then break; fi
+            sleep 10
+          done
+          test -n "$run_id"
+          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status --interval 10
       - uses: actions/download-artifact@v4
         with:
           name: unsigned-ocr-release
@@ -76,9 +90,9 @@ jobs:
           test -x "$tools/aapt"
           mkdir -p signed
           "$tools/zipalign" -P 16 -f 4 unsigned/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
-          "$tools/apksigner" sign --ks "$key" --ks-key-alias "$SIGNING_KEY_ALIAS" --ks-pass env:SIGNING_STORE_PASSWORD --key-pass env:SIGNING_KEY_PASSWORD --out signed/StudyNotesSFU-v0.8.68-release.apk "$RUNNER_TEMP/aligned.apk"
-          old=updates/apk/StudyNotesSFU-v0.8.67-release.apk
-          new=signed/StudyNotesSFU-v0.8.68-release.apk
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias "$SIGNING_KEY_ALIAS" --ks-pass env:SIGNING_STORE_PASSWORD --key-pass env:SIGNING_KEY_PASSWORD --out signed/StudyNotesSFU-v0.8.69-release.apk "$RUNNER_TEMP/aligned.apk"
+          old=updates/apk/StudyNotesSFU-v0.8.68-release.apk
+          new=signed/StudyNotesSFU-v0.8.69-release.apk
           test -s "$old"
           "$tools/apksigner" verify --print-certs "$old" > "$RUNNER_TEMP/old-cert"
           "$tools/apksigner" verify --print-certs "$new" > "$RUNNER_TEMP/new-cert"
@@ -103,13 +117,13 @@ jobs:
           assert old == new, "Actual signer mismatch; do not publish"
           PY
           "$tools/aapt" dump badging "$new" > "$RUNNER_TEMP/new-badging"
-          grep -F "package: name='ru.studynotes.sfu' versionCode='95' versionName='0.8.68'" "$RUNNER_TEMP/new-badging"
+          grep -F "package: name='ru.studynotes.sfu' versionCode='96' versionName='0.8.69'" "$RUNNER_TEMP/new-badging"
           sha256sum "$new"
       - name: Upload verified signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: StudyNotesSFU-v0.8.68-signed
-          path: signed/StudyNotesSFU-v0.8.68-release.apk
+          name: StudyNotesSFU-v0.8.69-signed
+          path: signed/StudyNotesSFU-v0.8.69-release.apk
           if-no-files-found: error
           retention-days: 7
 
@@ -135,22 +149,22 @@ jobs:
           d = Path("updates")
           p = d / "test.json"
           prior = json.loads(p.read_text(encoding="utf-8"))
-          assert prior["versionCode"] == 94 and prior["versionName"] == "0.8.67", "Test channel changed; do not overwrite"
-          source = Path("signed/StudyNotesSFU-v0.8.68-release.apk")
-          target = d / "apk/StudyNotesSFU-v0.8.68-release.apk"
+          assert prior["versionCode"] == 95 and prior["versionName"] == "0.8.68", "Test channel changed; do not overwrite"
+          source = Path("signed/StudyNotesSFU-v0.8.69-release.apk")
+          target = d / "apk/StudyNotesSFU-v0.8.69-release.apk"
           assert not target.exists(), "Version already exists"
           shutil.copyfile(source, target)
           shutil.copyfile(source, d / "apk/StudyNotesSFU-test-latest.apk")
-          metadata = {"versionCode": 95, "versionName": "0.8.68",
-                      "apkUrl": "https://raw.githubusercontent.com/Probnik67/StudyNotesSFU-Updates/main/apk/StudyNotesSFU-v0.8.68-release.apk",
-                      "notes": "Test: проверка реального ответа сервера, статус визуальной и научной проверки OCR, сравнение с предыдущим текстом.",
+          metadata = {"versionCode": 96, "versionName": "0.8.69",
+                      "apkUrl": "https://raw.githubusercontent.com/Probnik67/StudyNotesSFU-Updates/main/apk/StudyNotesSFU-v0.8.69-release.apk",
+                      "notes": "Test: читаемый редактор на коротких экранах, диагностика в отдельном окне, копирование текущего черновика без OCR.",
                       "required": False}
           p.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           PY
           cd updates
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- test.json apk/StudyNotesSFU-v0.8.68-release.apk apk/StudyNotesSFU-test-latest.apk
+          git add -- test.json apk/StudyNotesSFU-v0.8.69-release.apk apk/StudyNotesSFU-test-latest.apk
           git diff --cached --quiet -- stable.json
-          git commit -m 'Publish signed StudyNotesSFU 0.8.68 to Test only'
+          git commit -m 'Publish signed StudyNotesSFU 0.8.69 to Test only'
           git push git@github.com:Probnik67/StudyNotesSFU-Updates.git HEAD:main

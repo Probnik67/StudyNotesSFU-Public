@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -2455,7 +2456,7 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
 }
 
 @Composable
-private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -> Unit) {
+internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val initialNote = repository.noteById(noteId)
@@ -2481,6 +2482,7 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
     var syncingFinal by remember { mutableStateOf(false) }
     var zoomStartIndex by remember { mutableStateOf<Int?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showOcrDetails by remember(noteId) { mutableStateOf(false) }
     var showReanalyzeConfirm by remember(noteId) { mutableStateOf(false) }
     var reanalyzing by remember(noteId) { mutableStateOf(false) }
     var copiedOldDraft by remember(noteId) { mutableStateOf(false) }
@@ -2597,23 +2599,115 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
         )
     }
 
+    if (showOcrDetails) {
+        AlertDialog(
+            onDismissRequest = { showOcrDetails = false },
+            title = { Text("Диагностика распознавания") },
+            text = {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (repository.updateChannel == "test" && !isFinal) {
+                        val modeLabel = when (note.ocrMode) {
+                            "contextual" -> "Распознавание: контекстное (новые правила)"
+                            "baseline" -> "Распознавание: обычное (базовый режим)"
+                            else -> "Распознавание: сервер не сообщил режим"
+                        }
+                        Text(modeLabel, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val diagnostics = note.ocrDiagnostics
+                        if (diagnostics == null) {
+                            Text("Подробности последнего анализа отсутствуют. Появятся после следующего распознавания.", fontSize = 11.sp)
+                        } else {
+                            Text("Модель: ${diagnostics.model.ifBlank { "не сообщена" }} · ${diagnostics.seconds} с", fontSize = 11.sp)
+                            Text("Визуальная перепроверка: ${diagnostics.reviewLabel()}", fontSize = 11.sp)
+                            Text("Научная проверка: ${diagnostics.scienceLabel()}", fontSize = 11.sp)
+                            diagnostics.sameAsPrevious?.let { same ->
+                                Text(if (same) "Текст полностью совпал с предыдущим черновиком" else "Текст отличается от предыдущего черновика",
+                                    fontSize = 11.sp)
+                            }
+                            Text("Сервер: ${diagnostics.backendUrl}", fontSize = 11.sp)
+                            Text("Запрос: ${diagnostics.operationId}", fontSize = 11.sp)
+                        }
+                    }
+
+                    scientificVerification?.let { verification ->
+                        val isCurrent = verification.matches(field.text)
+                        val pageNumber = note.imagePaths.indexOf(verification.imagePath) + 1
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                val heading = when {
+                                    !isCurrent -> "Источники предыдущей проверки"
+                                    verification.status == "applied" -> "Уточнено по научному источнику"
+                                    verification.status == "confirmed_existing" -> "Подтверждено научным источником"
+                                    else -> "Научная проверка: требуется сверка"
+                                }
+                                Text(heading, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = (if (pageNumber > 0) "Стр. ${pageNumber}: " else "") + verification.excerpt,
+                                    modifier = if (isCurrent) Modifier.clickable {
+                                        field = field.copy(selection = androidx.compose.ui.text.TextRange(verification.textStart, verification.textEnd))
+                                        showOcrDetails = false
+                                    } else Modifier,
+                                    fontSize = 12.sp, maxLines = 2,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    verification.sources.forEachIndexed { index, source ->
+                                        TextButton(
+                                            onClick = {
+                                                if (ScientificVerificationCodec.isSafeHttps(source.url)) {
+                                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source.url))) }
+                                                        .onFailure { message = "Не удалось открыть источник" }
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("Источник ${index + 1}: ${source.title}", fontSize = 11.sp, maxLines = 2) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showOcrDetails = false }) { Text("Закрыть") } }
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(if (isFinal) "Чистовик" else "Черновик") },
-                navigationIcon = { IconButton(onClick = onBack, enabled = !reanalyzing) { Icon(Icons.Default.ArrowBack, "Назад") } }
+                navigationIcon = { IconButton(onClick = onBack, enabled = !reanalyzing) { Icon(Icons.Default.ArrowBack, "Назад") } },
+                actions = {
+                    if (repository.updateChannel == "test" && !isFinal) {
+                        IconButton(onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Текущий черновик", field.text))
+                            message = "Черновик скопирован"
+                        }, enabled = !reanalyzing && field.text.isNotBlank()) {
+                            Icon(Icons.Default.ContentCopy, "Копировать текущий черновик")
+                        }
+                    }
+                    if ((repository.updateChannel == "test" && !isFinal) || scientificVerification != null) {
+                        TextButton(onClick = { showOcrDetails = true }, enabled = !reanalyzing,
+                            contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Text(if (repository.updateChannel == "test" && !isFinal) "Диагностика" else "Источники",
+                                fontSize = 12.sp)
+                        }
+                    }
+                }
             )
         }
     ) { pad ->
-        Column(
+        BoxWithConstraints(
             Modifier
                 .padding(pad)
                 .fillMaxSize()
                 .imePadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
+          val editorHeight = maxHeight
+          Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(note.subject, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1)
@@ -2636,6 +2730,13 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                 }
             }
 
+            if (note.imagePaths.isNotEmpty() && editorHeight < 280.dp) {
+                TextButton(onClick = {
+                    zoomStartIndex = selectedImage?.let { note.imagePaths.indexOf(it) }?.coerceAtLeast(0) ?: 0
+                }, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(0.dp)) {
+                    Text("Открыть оригинал", fontSize = 11.sp)
+                }
+            }
             val cursor = field.selection.start.coerceIn(0, field.text.length)
             val cursorImagePath = imageForCursor(cursor)
             val cursorPageIndex = cursorImagePath?.let { note.imagePaths.indexOf(it) }?.takeIf { it >= 0 } ?: 0
@@ -2650,8 +2751,10 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                 selectedImage = note.imagePaths.getOrNull(editorPagerState.currentPage) ?: selectedImage
             }
 
-            if (note.imagePaths.isNotEmpty()) {
-                Card(Modifier.fillMaxWidth().height(238.dp)) {
+            // The editor and footer retain space on short screens and when the IME is open.
+            if (note.imagePaths.isNotEmpty() && editorHeight >= 280.dp) {
+                val previewHeight = (editorHeight * 0.40f).coerceIn(108.dp, 238.dp)
+                Card(Modifier.fillMaxWidth().height(previewHeight)) {
                     Column(Modifier.fillMaxSize().padding(7.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Оригинал", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
@@ -2690,72 +2793,6 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                 }
             }
 
-            Text(
-                "Фото закреплено сверху. Листай страницы прямо здесь влево/вправо или стрелками; курсор автоматически возвращает нужную страницу и показывает соответствующий фрагмент.",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            if (repository.updateChannel == "test" && !isFinal) {
-                val modeLabel = when (note.ocrMode) {
-                    "contextual" -> "Распознавание: контекстное (новые правила)"
-                    "baseline" -> "Распознавание: обычное (базовый режим)"
-                    else -> "Распознавание: сервер не сообщил режим"
-                }
-                Text(modeLabel, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                val diagnostics = note.ocrDiagnostics
-                if (diagnostics == null) {
-                    Text("Подробности последнего анализа отсутствуют. Появятся после следующего распознавания.", fontSize = 11.sp)
-                } else {
-                    Text("Модель: ${diagnostics.model.ifBlank { "не сообщена" }} · ${diagnostics.seconds} с", fontSize = 11.sp)
-                    Text("Визуальная перепроверка: ${diagnostics.reviewLabel()}", fontSize = 11.sp)
-                    Text("Научная проверка: ${diagnostics.scienceLabel()}", fontSize = 11.sp)
-                    diagnostics.sameAsPrevious?.let { same ->
-                        Text(if (same) "Текст полностью совпал с предыдущим черновиком" else "Текст отличается от предыдущего черновика",
-                            fontSize = 11.sp)
-                    }
-                    Text("Сервер: ${diagnostics.backendUrl}", fontSize = 11.sp)
-                    Text("Запрос: ${diagnostics.operationId}", fontSize = 11.sp)
-                }
-            }
-
-            scientificVerification?.let { verification ->
-                val isCurrent = verification.matches(field.text)
-                val pageNumber = note.imagePaths.indexOf(verification.imagePath) + 1
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        val heading = when {
-                            !isCurrent -> "Источники предыдущей проверки"
-                            verification.status == "applied" -> "Уточнено по научному источнику"
-                            verification.status == "confirmed_existing" -> "Подтверждено научным источником"
-                            else -> "Научная проверка: требуется сверка"
-                        }
-                        Text(heading, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = (if (pageNumber > 0) "Стр. ${pageNumber}: " else "") + verification.excerpt,
-                            modifier = if (isCurrent) Modifier.clickable {
-                                field = field.copy(selection = androidx.compose.ui.text.TextRange(verification.textStart, verification.textEnd))
-                            } else Modifier,
-                            fontSize = 12.sp, maxLines = 2,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            verification.sources.forEachIndexed { index, source ->
-                                TextButton(
-                                    onClick = {
-                                        if (ScientificVerificationCodec.isSafeHttps(source.url)) {
-                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source.url))) }
-                                                .onFailure { message = "Не удалось открыть источник" }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Источник ${index + 1}: ${source.title}", fontSize = 11.sp, maxLines = 2) }
-                            }
-                        }
-                    }
-                }
-            }
-
             OutlinedTextField(
                 value = field,
                 readOnly = reanalyzing,
@@ -2770,7 +2807,7 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                     sourceAnchors = newAnchors
                     selectedImage = imageForCursor(fixedValue.selection.start)
                 },
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth().weight(1f).testTag("draft-editor"),
                 visualTransformation = if (note.ocrMode == "contextual" && !isFinal)
                     UncertainHighlightTransformation(uncertain, expandWords = false)
                     else VisualTransformation.None,
@@ -2829,6 +2866,7 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                     }, Modifier.weight(1f)) { Icon(Icons.Default.Share, null); Spacer(Modifier.width(4.dp)); Text("Поделиться", fontSize = 11.sp) }
                 }
             }
+          }
         }
     }
 }

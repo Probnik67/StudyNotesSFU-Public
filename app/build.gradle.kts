@@ -12,8 +12,8 @@ android {
         applicationId = "ru.studynotes.sfu"
         minSdk = 26
         targetSdk = 35
-        versionCode = 95
-        versionName = "0.8.68"
+        versionCode = 96
+        versionName = "0.8.69"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

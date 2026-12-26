@@ -51,7 +51,8 @@ class UpgradePersistenceTest {
         assertEquals(repo.homeworks, reopened.homeworks)
         assertEquals(repo.notes, reopened.notes)
         // New field is absent from legacy state; opt-in metadata survives a save/reopen.
-        assertEquals("", reopened.notes.single().ocrMode)
+        assertEquals("contextual", reopened.notes.single().ocrMode)
+        assertEquals(OcrDiagnostics("legacy-ocr", "https://example.test", "gpt-5.2", "skipped_after_retry", "no_eligible_fragment", false, 48), reopened.notes.single().ocrDiagnostics)
         assertNull(reopened.notes.single().scientificVerification)
         val oldNote = reopened.notes.single()
         val draft = "A Fe B"

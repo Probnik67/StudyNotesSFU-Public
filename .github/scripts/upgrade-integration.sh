@@ -6,7 +6,7 @@ trap 'adb logcat -d > upgrade-output/logcat.txt || true' EXIT
 adb shell svc wifi disable
 adb shell svc data disable
 adb install "$LEGACY_APK"
-adb shell dumpsys package "$PKG" | grep 'versionName=0.8.67'
+adb shell dumpsys package "$PKG" | grep 'versionName=0.8.68'
 adb shell am force-stop "$PKG"
 DIR=$(adb shell run-as "$PKG" pwd | tr -d '\r')
 export PHOTO="$DIR/files/upgrade-photo.png"
@@ -19,7 +19,7 @@ def lesson(i):
 schedules={"1":[lesson(1)],"2":[lesson(2)]}
 state=dict(currentWeek="UNKNOWN",selectedSubgroup=2,updateChannel="stable",
     schedulesBySubgroup=schedules,originalSchedulesBySubgroup=schedules,lessons=schedules["2"],
-    notes=[dict(id="legacy-note",lessonId="legacy-1",subject="Legacy chemistry",date=d,createdAt=now.isoformat(),status="FINAL",draftText="legacy draft",finalText="legacy final",images=[os.environ["PHOTO"]],uncertain=[],pageLinks=[],sourceAnchors=[])],
+    notes=[dict(id="legacy-note",lessonId="legacy-1",subject="Legacy chemistry",date=d,createdAt=now.isoformat(),status="FINAL",draftText="legacy draft",finalText="legacy final",ocrMode="contextual",ocrDiagnostics=dict(operationId="legacy-ocr",backendUrl="https://example.test",model="gpt-5.2",visualReview="skipped_after_retry",scienceReview="no_eligible_fragment",sameAsPrevious=False,seconds=48),images=[os.environ["PHOTO"]],uncertain=[],pageLinks=[],sourceAnchors=[])],
     homeworks=[dict(id="legacy-hw",lessonId="legacy-1",subject="Legacy chemistry",assignedDate=d,dueDate=(now.date()+datetime.timedelta(days=7)).isoformat(),text="legacy homework",createdAt=now.isoformat(),completed=True,important=True)],
     lessonNotes={"legacy-1":"legacy lesson note"},lessonNoteDrafts={"legacy-1":"note draft"},
     homeworkDraftTexts={"legacy-1":"homework draft"},homeworkDraftDueDates={"legacy-1":d},
@@ -33,8 +33,11 @@ adb shell run-as "$PKG" mkdir -p files
 adb shell -T run-as "$PKG" sh -c "'cat > files/state.json'" < upgrade-output/legacy-fixture.json
 adb shell -T run-as "$PKG" sh -c "'cat > files/upgrade-photo.png'" < upgrade-output/photo.png
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell dumpsys package "$PKG" | grep 'versionName=0.8.68'
+adb shell dumpsys package "$PKG" | grep 'versionName=0.8.69'
 adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w -r -e class ru.studynotes.sfu.UpgradePersistenceTest "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee upgrade-output/instrumentation.txt
 grep -F 'OK (1 test)' upgrade-output/instrumentation.txt
 adb shell run-as "$PKG" cat files/state.json > upgrade-output/migrated-state.json
+
+adb shell am instrument -w -r -e class ru.studynotes.sfu.ui.EditorLayoutTest "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee upgrade-output/editor-layout.txt
+grep -F 'OK (1 test)' upgrade-output/editor-layout.txt
