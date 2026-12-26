@@ -10,11 +10,13 @@ data class OcrDiagnostics(
     val visualReview: String,
     val scienceReview: String,
     val sameAsPrevious: Boolean?,
-    val seconds: Int
+    val seconds: Int,
+    val strategy: String = ""
 ) {
     fun reviewLabel(): String = when (visualReview) {
         "reviewed" -> "Выполнена"
         "review_failed" -> "Ошибка — оставлен первый результат"
+        "review_loss" -> "Возможная потеря текста — оставлен первый результат"
         "review_rejected" -> "Результат отклонён — оставлен первый результат"
         "review_incomplete" -> "Не завершена — оставлен первый результат"
         "skipped_after_retry" -> "Пропущена после повторной проверки полноты"
@@ -35,7 +37,9 @@ data class OcrDiagnostics(
     fun toJson(): JSONObject = JSONObject().put("operationId", operationId)
         .put("backendUrl", backendUrl).put("model", model)
         .put("visualReview", visualReview).put("scienceReview", scienceReview)
-        .put("sameAsPrevious", sameAsPrevious ?: JSONObject.NULL).put("seconds", seconds)
+        .put("sameAsPrevious", sameAsPrevious ?: JSONObject.NULL).put("seconds", seconds).apply {
+            if (strategy.isNotBlank()) put("strategy", strategy)
+        }
 
     companion object {
         fun fromJson(o: JSONObject?): OcrDiagnostics? {
@@ -43,7 +47,7 @@ data class OcrDiagnostics(
             return OcrDiagnostics(o.optString("operationId"), o.optString("backendUrl"),
                 o.optString("model"), o.optString("visualReview"), o.optString("scienceReview"),
                 if (o.isNull("sameAsPrevious") || !o.has("sameAsPrevious")) null else o.optBoolean("sameAsPrevious"),
-                o.optInt("seconds", 0).coerceAtLeast(0))
+                o.optInt("seconds", 0).coerceAtLeast(0), o.optString("strategy"))
         }
     }
 }

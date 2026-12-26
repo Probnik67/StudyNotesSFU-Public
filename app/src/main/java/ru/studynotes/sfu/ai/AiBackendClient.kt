@@ -183,7 +183,8 @@ class AiBackendClient(private val baseUrl: String) {
                 visualReview = root.optString("ocrReview"),
                 scienceReview = root.optJSONObject("scientificVerification")?.optString("status").orEmpty(),
                 sameAsPrevious = note.draftText.takeIf { it.isNotBlank() }?.let { it == text },
-                seconds = ((System.nanoTime() - started) / 1_000_000_000L).toInt().coerceAtLeast(0)
+                seconds = ((System.nanoTime() - started) / 1_000_000_000L).toInt().coerceAtLeast(0),
+                strategy = root.optString("ocrReviewStrategy")
             )
         )
     }

@@ -9,6 +9,7 @@ on:
       - feature/ocr-reanalyze-v0867
       - feature/ocr-diagnostics-v0868
       - feature/editor-layout-v0869
+      - feature/ocr-history-v0870
   pull_request:
     branches:
       - main

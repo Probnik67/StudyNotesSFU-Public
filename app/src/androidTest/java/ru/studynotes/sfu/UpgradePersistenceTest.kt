@@ -120,10 +120,32 @@ class UpgradePersistenceTest {
         assertArrayEquals(photoBytes, samplePhoto.readBytes())
         assertEquals(notes, checked.notes.filter { it.id != sample.id })
         assertEquals(cost, checked.localOpenAiCostUsd, 0.000001)
-        checked.makeFinal(sample.id, "clean copy")
-        val finalNote = checked.noteById(sample.id)!!
+        val full = "Опыт. Получение комплексных соединений\n2[Co(H2O)6]Cl2 ⇄ Co[CoCl4] + 12H2O"
+        checked.saveEditedDraft(sample.id, full, emptyList(), emptyList())
+        val expected = checked.noteById(sample.id)!!
+        val shorter = "Опыт. Получение комплексных соединений"
+        assertEquals(OcrReplacementOutcome.HELD_FOR_REVIEW,
+            checked.acceptOcrResultIfUnchanged(expected, shorter, emptyList(), emptyList(), emptyList(), "contextual", null))
+        val historyReloaded = AppRepository(ctx)
+        val protected = historyReloaded.noteById(sample.id)!!
+        assertEquals(full, protected.draftText)
+        val candidate = protected.ocrHistory.first()
+        assertEquals("candidate", candidate.kind)
+        assertEquals(shorter, candidate.text)
+        assertTrue(candidate.warnings.any { it.contains("формулы") })
+        assertTrue(historyReloaded.useOcrVersion(sample.id, candidate.id))
+        val selected = AppRepository(ctx)
+        assertEquals(shorter, selected.noteById(sample.id)!!.draftText)
+        val previous = selected.noteById(sample.id)!!.ocrHistory.first()
+        assertEquals(full, previous.text)
+        assertTrue(selected.useOcrVersion(sample.id, previous.id))
+        assertEquals(full, selected.noteById(sample.id)!!.draftText)
+        assertArrayEquals(photoBytes, samplePhoto.readBytes())
+        assertEquals(cost, selected.localOpenAiCostUsd, 0.000001)
+        selected.makeFinal(sample.id, "clean copy")
+        val finalNote = selected.noteById(sample.id)!!
         assertFalse(canReanalyzeTestDraft("test", finalNote))
-        assertFalse(checked.replaceTestDraftIfUnchanged(finalNote, "replacement", emptyList(), emptyList(), emptyList(), "contextual", null))
-        assertEquals("clean copy", checked.noteById(sample.id)!!.finalText)
+        assertFalse(selected.replaceTestDraftIfUnchanged(finalNote, "replacement", emptyList(), emptyList(), emptyList(), "contextual", null))
+        assertEquals("clean copy", selected.noteById(sample.id)!!.finalText)
     }
 }

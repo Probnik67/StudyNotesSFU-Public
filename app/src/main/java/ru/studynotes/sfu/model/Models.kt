@@ -52,7 +52,8 @@ data class Note(
     val status: NoteStatus = NoteStatus.LOCAL,
     val ocrMode: String = "",
     val scientificVerification: ScientificVerification? = null,
-    val ocrDiagnostics: OcrDiagnostics? = null
+    val ocrDiagnostics: OcrDiagnostics? = null,
+    val ocrHistory: List<OcrDraftVersion> = emptyList()
 )
 
 enum class HomeworkBindingMode { MANUAL, NEXT_LESSON, NO_DEADLINE }

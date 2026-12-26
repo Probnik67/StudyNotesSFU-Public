@@ -823,7 +823,41 @@ class AppRepository(private val context: Context) {
         )
     }
 
-    /** Test-only: do not replace a final, missing, empty, or concurrently edited draft. */
+    /** A paid result is applied only if it does not appear to lose previously read text. */
+    fun acceptOcrResultIfUnchanged(
+        expected: Note,
+        text: String,
+        uncertain: List<UncertainRange>,
+        pageLinks: List<PageLink>,
+        sourceAnchors: List<SourceAnchor>,
+        ocrMode: String,
+        scientificVerification: ScientificVerification?,
+        diagnostics: OcrDiagnostics? = null
+    ): OcrReplacementOutcome {
+        val current = noteById(expected.id) ?: return OcrReplacementOutcome.REJECTED
+        if (current != expected || text.isBlank() || current.draftText.isBlank() ||
+            current.finalText.isNotBlank() || current.status !in listOf(NoteStatus.DRAFT_READY, NoteStatus.LOCAL))
+            return OcrReplacementOutcome.REJECTED
+
+        val warnings = OcrCoverageComparison.warnings(current.draftText, text)
+        if (warnings.isNotEmpty()) {
+            val candidate = OcrDraftVersion(kind = "candidate", text = text, imagePaths = current.imagePaths,
+                uncertainRanges = uncertain, pageLinks = pageLinks, sourceAnchors = sourceAnchors, ocrMode = ocrMode,
+                scientificVerification = scientificVerification, diagnostics = diagnostics, warnings = warnings)
+            updateNote(current.id) { n -> n.copy(ocrHistory = OcrDraftVersion.prepend(n.ocrHistory, candidate)) }
+            return OcrReplacementOutcome.HELD_FOR_REVIEW
+        }
+
+        updateNote(current.id) { n -> n.copy(
+            draftText = text, uncertainRanges = uncertain, pageLinks = pageLinks,
+            sourceAnchors = sourceAnchors, status = NoteStatus.DRAFT_READY, ocrMode = ocrMode,
+            scientificVerification = scientificVerification, ocrDiagnostics = diagnostics,
+            ocrHistory = if (n.draftText != text) OcrDraftVersion.prepend(n.ocrHistory, OcrDraftVersion.snapshot(n)) else n.ocrHistory
+        ) }
+        return OcrReplacementOutcome.APPLIED
+    }
+
+    /** Test-only compatibility wrapper. A retained candidate is not an applied replacement. */
     fun replaceTestDraftIfUnchanged(
         expected: Note,
         text: String,
@@ -834,9 +868,23 @@ class AppRepository(private val context: Context) {
         scientificVerification: ScientificVerification?,
         diagnostics: OcrDiagnostics? = null
     ): Boolean {
-        val current = noteById(expected.id) ?: return false
-        if (current != expected || text.isBlank() || !canReanalyzeTestDraft(updateChannel, current)) return false
-        updateDraft(current.id, text, uncertain, pageLinks, sourceAnchors, ocrMode, scientificVerification, diagnostics)
+        if (!canReanalyzeTestDraft(updateChannel, expected)) return false
+        return acceptOcrResultIfUnchanged(expected, text, uncertain, pageLinks, sourceAnchors,
+            ocrMode, scientificVerification, diagnostics) == OcrReplacementOutcome.APPLIED
+    }
+
+    /** Switching versions never calls the server and saves the outgoing text in history. */
+    fun useOcrVersion(noteId: String, versionId: String): Boolean {
+        val current = noteById(noteId) ?: return false
+        val version = current.ocrHistory.firstOrNull { it.id == versionId } ?: return false
+        if (current.finalText.isNotBlank() || current.status !in listOf(NoteStatus.DRAFT_READY, NoteStatus.LOCAL) ||
+            current.imagePaths != version.imagePaths || version.text.isBlank()) return false
+        updateNote(noteId) { n -> n.copy(
+            draftText = version.text, status = NoteStatus.DRAFT_READY, uncertainRanges = version.uncertainRanges, pageLinks = version.pageLinks,
+            sourceAnchors = version.sourceAnchors, ocrMode = version.ocrMode,
+            scientificVerification = version.scientificVerification, ocrDiagnostics = version.diagnostics,
+            ocrHistory = OcrDraftVersion.prepend(n.ocrHistory.filterNot { it.id == version.id }, OcrDraftVersion.snapshot(n))
+        ) }
         return true
     }
 
@@ -971,6 +1019,7 @@ class AppRepository(private val context: Context) {
             if (n.ocrMode.isNotBlank()) put("ocrMode", n.ocrMode)
             n.scientificVerification?.let { put("scientificVerification", ScientificVerificationCodec.toJson(it)) }
             n.ocrDiagnostics?.let { put("ocrDiagnostics", it.toJson()) }
+            if (n.ocrHistory.isNotEmpty()) put("ocrHistory", OcrDraftHistoryCodec.encode(n.ocrHistory))
             put("images", JSONArray(n.imagePaths))
             put("uncertain", JSONArray().apply { n.uncertainRanges.forEach { r -> put(JSONObject().put("start", r.start).put("end", r.end)) } })
             put("pageLinks", JSONArray().apply { n.pageLinks.forEach { p -> put(JSONObject().put("imagePath", p.imagePath).put("textStart", p.textStart).put("textEnd", p.textEnd)) } })
@@ -1231,7 +1280,8 @@ class AppRepository(private val context: Context) {
                     status = NoteStatus.valueOf(o.optString("status", NoteStatus.LOCAL.name)),
                     ocrMode = o.optString("ocrMode"),
                     scientificVerification = ScientificVerificationCodec.fromStorage(o.optJSONObject("scientificVerification"), draftText, imagePaths),
-                    ocrDiagnostics = OcrDiagnostics.fromJson(o.optJSONObject("ocrDiagnostics"))
+                    ocrDiagnostics = OcrDiagnostics.fromJson(o.optJSONObject("ocrDiagnostics")),
+                    ocrHistory = OcrDraftHistoryCodec.decode(o.optJSONArray("ocrHistory"))
                 )
             }.toMutableList()
 

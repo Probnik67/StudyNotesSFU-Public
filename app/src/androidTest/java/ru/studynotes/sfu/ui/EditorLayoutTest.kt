@@ -17,6 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import ru.studynotes.sfu.data.AppRepository
 import ru.studynotes.sfu.model.OcrDiagnostics
+import ru.studynotes.sfu.model.OcrReplacementOutcome
 import java.io.File
 
 @RunWith(AndroidJUnit4::class)
@@ -37,6 +38,9 @@ class EditorLayoutTest {
         val text = "Сохранённый новый черновик.\n" + (1..15).joinToString("\n") { "Строка $it" }
         repository.updateDraft(note.id, text, emptyList(), emptyList(), emptyList(), "contextual", null,
             OcrDiagnostics("test-operation", "https://example.test", "gpt-5.2", "skipped_after_retry", "no_eligible_fragment", false, 48))
+        val previous = repository.noteById(note.id)!!
+        assertTrue(repository.acceptOcrResultIfUnchanged(previous, "Другой текст", emptyList(), emptyList(),
+            emptyList(), "contextual", null) == OcrReplacementOutcome.HELD_FOR_REVIEW)
         compose.setContent {
             MaterialTheme {
                 Box(Modifier.width(330.dp).height(480.dp)) {
@@ -52,6 +56,10 @@ class EditorLayoutTest {
         compose.onNodeWithText("Диагностика", substring = false).performClick()
         compose.onNodeWithText("Модель: gpt-5.2", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Визуальная перепроверка:", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Версии черновика (1)").performClick()
+        compose.onNodeWithText("Версии черновика", substring = false).assertIsDisplayed()
+        compose.onNodeWithText("Новый результат — требуется сверка", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Использовать версию").assertIsDisplayed()
         compose.onNodeWithText("Закрыть").performClick()
         compose.onNodeWithTag("draft-editor").assertIsDisplayed()
         compose.onNodeWithText("Сохранить").assertIsDisplayed()

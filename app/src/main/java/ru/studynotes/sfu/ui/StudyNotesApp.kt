@@ -2428,10 +2428,14 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
                         repository.recordCloudRequest((System.nanoTime() - started) / 1_000_000_000.0)
                         result.onSuccess { draft ->
                             repository.recordOpenAiOperationUsage(draft.operationId, draft.usage.inputTokens, draft.usage.cachedInputTokens, draft.usage.outputTokens, draft.usage.costUsd)
-                            repository.updateDraft(noteId, draft.text, draft.uncertainRanges, draft.pageLinks, draft.sourceAnchors,
-                                draft.ocrMode, draft.scientificVerification, draft.diagnostics)
+                            val outcome = repository.acceptOcrResultIfUnchanged(current, draft.text, draft.uncertainRanges,
+                                draft.pageLinks, draft.sourceAnchors, draft.ocrMode, draft.scientificVerification, draft.diagnostics)
                             refreshNote()
-                            info = "Черновик перераспознан. Стоимость анализа: ${formatUsd(draft.usage.costUsd)}"
+                            info = when (outcome) {
+                                OcrReplacementOutcome.APPLIED -> "Черновик перераспознан. Стоимость анализа: ${formatUsd(draft.usage.costUsd)}"
+                                OcrReplacementOutcome.HELD_FOR_REVIEW -> "Возможна потеря текста. Новый результат сохранён отдельно: открой черновик → Диагностика → Версии черновика. Стоимость: ${formatUsd(draft.usage.costUsd)}"
+                                OcrReplacementOutcome.REJECTED -> "Новый результат не заменил черновик: запись изменилась или ответ пуст."
+                            }
                         }.onFailure { error ->
                             if (error is AiBackendClient.BillableAnalyzeException) {
                                 repository.recordOpenAiOperationUsage(
@@ -2483,10 +2487,24 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
     var zoomStartIndex by remember { mutableStateOf<Int?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showOcrDetails by remember(noteId) { mutableStateOf(false) }
+    var showVersions by remember(noteId) { mutableStateOf(false) }
+    var selectedVersionId by remember(noteId) { mutableStateOf<String?>(null) }
+    var showVersionConfirm by remember(noteId) { mutableStateOf(false) }
     var showReanalyzeConfirm by remember(noteId) { mutableStateOf(false) }
     var reanalyzing by remember(noteId) { mutableStateOf(false) }
     var copiedOldDraft by remember(noteId) { mutableStateOf(false) }
     androidx.activity.compose.BackHandler(enabled = reanalyzing) { }
+
+    fun reloadDraft() {
+        note = repository.noteById(noteId) ?: return
+        val raw = note.draftText
+        val displayed = if (note.ocrMode == "contextual") raw else repairPhysicalWordBreaks(raw)
+        field = TextFieldValue(displayed)
+        sourceAnchors = if (displayed == raw) note.sourceAnchors else adjustSourceAnchors(raw, displayed, note.sourceAnchors)
+        uncertain = if (note.ocrMode == "contextual") adjustUncertainRanges(raw, displayed, note.uncertainRanges) else emptyList()
+        scientificVerification = note.scientificVerification?.afterEdit(raw, displayed)
+        selectedImage = note.imagePaths.firstOrNull()
+    }
 
     fun reanalyzeSavedPages() {
         if (reanalyzing || syncingFinal || !canReanalyzeTestDraft(repository.updateChannel, note)) return
@@ -2526,20 +2544,20 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
             result.onSuccess { draft ->
                 repository.recordOpenAiOperationUsage(draft.operationId, draft.usage.inputTokens,
                     draft.usage.cachedInputTokens, draft.usage.outputTokens, draft.usage.costUsd)
-                val replaced = repository.replaceTestDraftIfUnchanged(expected, draft.text, draft.uncertainRanges,
+                val outcome = repository.acceptOcrResultIfUnchanged(expected, draft.text, draft.uncertainRanges,
                     draft.pageLinks, draft.sourceAnchors, draft.ocrMode, draft.scientificVerification, draft.diagnostics)
-                if (replaced) {
-                    note = repository.noteById(noteId)!!
-                    val raw = note.draftText
-                    val displayed = if (note.ocrMode == "contextual") raw else repairPhysicalWordBreaks(raw)
-                    field = TextFieldValue(displayed)
-                    sourceAnchors = if (displayed == raw) note.sourceAnchors else adjustSourceAnchors(raw, displayed, note.sourceAnchors)
-                    uncertain = if (note.ocrMode == "contextual") adjustUncertainRanges(raw, displayed, note.uncertainRanges) else emptyList()
-                    scientificVerification = note.scientificVerification?.afterEdit(raw, displayed)
-                    selectedImage = note.imagePaths.firstOrNull()
-                    message = if (draft.diagnostics?.sameAsPrevious == true) "Получен новый ответ: текст полностью совпадает с предыдущим. Стоимость: ${formatUsd(draft.usage.costUsd)}" else "Черновик перераспознан. Стоимость анализа: ${formatUsd(draft.usage.costUsd)}"
-                } else {
-                    message = "Новый результат не заменил предыдущий черновик: пустой ответ или запись изменилась."
+                when (outcome) {
+                    OcrReplacementOutcome.APPLIED -> {
+                        reloadDraft()
+                        message = if (draft.diagnostics?.sameAsPrevious == true) "Получен новый ответ: текст полностью совпадает с предыдущим. Стоимость: ${formatUsd(draft.usage.costUsd)}" else "Черновик перераспознан. Стоимость анализа: ${formatUsd(draft.usage.costUsd)}"
+                    }
+                    OcrReplacementOutcome.HELD_FOR_REVIEW -> {
+                        note = repository.noteById(noteId)!!
+                        selectedVersionId = note.ocrHistory.firstOrNull()?.id
+                        showVersions = true
+                        message = "Возможна потеря текста. Новый результат сохранён отдельно. Стоимость: ${formatUsd(draft.usage.costUsd)}"
+                    }
+                    OcrReplacementOutcome.REJECTED -> message = "Новый результат не заменил предыдущий черновик: пустой ответ или запись изменилась."
                 }
             }.onFailure { error ->
                 if (error is AiBackendClient.BillableAnalyzeException) {
@@ -2558,7 +2576,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
             title = { Text("Перераспознать страницы?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Сохранённые фотографии снова отправятся в OpenAI. Это платный запрос. Новый черновик заменит предыдущий только после успешной обработки. Оригиналы останутся без изменений.")
+                    Text("Сохранённые фотографии снова отправятся в OpenAI. Это платный запрос. Предыдущий черновик сохранится в истории. При возможной потере текста новый результат будет предложен отдельно. Оригиналы останутся без изменений.")
                     TextButton(onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("Предыдущий черновик", field.text))
@@ -2606,6 +2624,13 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
             text = {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (note.ocrHistory.isNotEmpty() && !isFinal) {
+                        TextButton(onClick = {
+                            selectedVersionId = note.ocrHistory.firstOrNull()?.id
+                            showOcrDetails = false
+                            showVersions = true
+                        }) { Text("Версии черновика (${note.ocrHistory.size})") }
+                    }
                     if (repository.updateChannel == "test" && !isFinal) {
                         val modeLabel = when (note.ocrMode) {
                             "contextual" -> "Распознавание: контекстное (новые правила)"
@@ -2619,6 +2644,10 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         } else {
                             Text("Модель: ${diagnostics.model.ifBlank { "не сообщена" }} · ${diagnostics.seconds} с", fontSize = 11.sp)
                             Text("Визуальная перепроверка: ${diagnostics.reviewLabel()}", fontSize = 11.sp)
+                            when (diagnostics.strategy) {
+                                "visual_retry" -> Text("Стратегия: повторное чтение неполного текста", fontSize = 11.sp)
+                                "second_pass" -> Text("Стратегия: второе визуальное чтение", fontSize = 11.sp)
+                            }
                             Text("Научная проверка: ${diagnostics.scienceLabel()}", fontSize = 11.sp)
                             diagnostics.sameAsPrevious?.let { same ->
                                 Text(if (same) "Текст полностью совпал с предыдущим черновиком" else "Текст отличается от предыдущего черновика",
@@ -2672,6 +2701,74 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
         )
     }
 
+    val chosenVersion = note.ocrHistory.firstOrNull { it.id == selectedVersionId }
+    if (showVersions && !showVersionConfirm) {
+        AlertDialog(
+            onDismissRequest = { showVersions = false },
+            title = { Text("Версии черновика") },
+            text = {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Хранятся до ${OcrDraftVersion.MAX_HISTORY} предыдущих результатов. Просмотр и переключение бесплатны.", fontSize = 12.sp)
+                    note.ocrHistory.forEachIndexed { index, version ->
+                        val label = if (version.kind == "candidate") "Новый результат — требуется сверка" else "Предыдущий черновик"
+                        OutlinedButton(onClick = { selectedVersionId = version.id }, modifier = Modifier.fillMaxWidth()) {
+                            Text("${if (version.id == selectedVersionId) "✓ " else ""}${index + 1}. $label\n${version.savedAt.take(19).replace('T', ' ')}",
+                                fontSize = 12.sp)
+                        }
+                    }
+                    chosenVersion?.let { version ->
+                        version.warnings.forEach { warning ->
+                            Text(warning, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                        }
+                        version.diagnostics?.let {
+                            Text("Модель: ${it.model} · ${it.seconds} с", fontSize = 11.sp)
+                            Text("Визуальная перепроверка: ${it.reviewLabel()}", fontSize = 11.sp)
+                        }
+                        if (version.imagePaths != note.imagePaths)
+                            Text("Состав или порядок фотографий изменился. Текст можно копировать, но нельзя восстановить вместе с прежней разметкой.", fontSize = 12.sp)
+                        TextButton(onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Версия черновика", version.text))
+                            message = "Версия скопирована"
+                        }) { Text("Копировать версию") }
+                        Text(version.text, fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVersionConfirm = true }, enabled = chosenVersion != null &&
+                    chosenVersion.imagePaths == note.imagePaths && !isFinal && !reanalyzing && !syncingFinal) {
+                    Text("Использовать версию")
+                }
+            },
+            dismissButton = { TextButton(onClick = { showVersions = false }) { Text("Закрыть") } }
+        )
+    }
+    if (showVersionConfirm) {
+        AlertDialog(
+            onDismissRequest = { showVersionConfirm = false },
+            title = { Text("Выбрать эту версию?") },
+            text = { Text("Текущий текст сохранится в истории. Новый запрос к серверу не отправится.") },
+            confirmButton = {
+                Button(onClick = {
+                    val id = selectedVersionId
+                    val switched = runCatching {
+                        repository.saveEditedDraft(noteId, field.text, uncertain, sourceAnchors, scientificVerification)
+                        id != null && repository.useOcrVersion(noteId, id)
+                    }.getOrDefault(false)
+                    if (switched) {
+                        reloadDraft()
+                        message = "Версия восстановлена без нового распознавания"
+                        showVersions = false
+                    } else message = "Не удалось восстановить версию"
+                    showVersionConfirm = false
+                }) { Text("Восстановить") }
+            },
+            dismissButton = { TextButton(onClick = { showVersionConfirm = false }) { Text("Отмена") } }
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -2687,10 +2784,10 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                             Icon(Icons.Default.ContentCopy, "Копировать текущий черновик")
                         }
                     }
-                    if ((repository.updateChannel == "test" && !isFinal) || scientificVerification != null) {
+                    if (((repository.updateChannel == "test" || note.ocrHistory.isNotEmpty()) && !isFinal) || scientificVerification != null) {
                         TextButton(onClick = { showOcrDetails = true }, enabled = !reanalyzing,
                             contentPadding = PaddingValues(horizontal = 4.dp)) {
-                            Text(if (repository.updateChannel == "test" && !isFinal) "Диагностика" else "Источники",
+                            Text(if ((repository.updateChannel == "test" || note.ocrHistory.isNotEmpty()) && !isFinal) "Диагностика" else "Источники",
                                 fontSize = 12.sp)
                         }
                     }
