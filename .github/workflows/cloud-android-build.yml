@@ -10,6 +10,7 @@ on:
       - feature/ocr-diagnostics-v0868
       - feature/editor-layout-v0869
       - feature/ocr-history-v0870
+      - feature/ocr-reading-v0871
   pull_request:
     branches:
       - main

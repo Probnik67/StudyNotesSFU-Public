@@ -17,13 +17,25 @@ class OcrDraftHistoryTest {
         assertTrue(OcrCoverageComparison.warnings(previous, new).isEmpty())
     }
 
+    @Test fun changedWordInOtherwiseIntactProseIsNotAnOmission() {
+        val old = "При обработке используют избыток соли"
+        val candidate = "При обработке используют избыток комплексообразователя"
+        assertTrue(OcrCoverageComparison.warnings(old, candidate).isEmpty())
+    }
+
+    @Test fun removedProseLineWithDifferentNeighborStillWarns() {
+        val old = "При обработке используют избыток соли\nДлинное описание наблюдения реакции"
+        val candidate = "При обработке используют избыток комплексообразователя"
+        assertTrue(OcrCoverageComparison.warnings(old, candidate).any { it.contains("наблюдения") })
+    }
+
     @Test fun historyKeepsMetadataAndLimitsEntries() {
         val v = OcrDraftVersion(text = "Fe", imagePaths = listOf("photo"),
             uncertainRanges = listOf(UncertainRange(0,2)),
             pageLinks = listOf(PageLink("photo",0,2)),
             sourceAnchors = listOf(SourceAnchor("photo",0,2,0,1000)),
             ocrMode = "contextual", scientificVerification = null,
-            diagnostics = OcrDiagnostics("op","https://example.test","gpt-5.2","review_loss","",false,32,"second_pass"),
+            diagnostics = OcrDiagnostics("op","https://example.test","gpt-5.2","review_partial","",false,32,"second_pass",listOf("reviewed","review_loss")),
             kind = "candidate", warnings = listOf("Возможная потеря формулы"))
         assertEquals(listOf(v), OcrDraftHistoryCodec.decode(OcrDraftHistoryCodec.encode(listOf(v))))
         val entries = (1..10).fold(emptyList<OcrDraftVersion>()) { acc, i ->

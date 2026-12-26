@@ -184,7 +184,8 @@ class AiBackendClient(private val baseUrl: String) {
                 scienceReview = root.optJSONObject("scientificVerification")?.optString("status").orEmpty(),
                 sameAsPrevious = note.draftText.takeIf { it.isNotBlank() }?.let { it == text },
                 seconds = ((System.nanoTime() - started) / 1_000_000_000L).toInt().coerceAtLeast(0),
-                strategy = root.optString("ocrReviewStrategy")
+                strategy = root.optString("ocrReviewStrategy"),
+                pageReviewStatuses = OcrDiagnostics.readPageStatuses(root.optJSONArray("ocrReviewPages"))
             )
         )
     }
@@ -439,12 +440,19 @@ class AiBackendClient(private val baseUrl: String) {
         } else oriented
 
         val first = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 85, first)
+        // Preserve faint handwriting when the existing upload size budget allows it.
+        // Re-encode rather than upload raw JPEG metadata (EXIF remains local).
+        scaled.compress(Bitmap.CompressFormat.JPEG, 92, first)
         var bytes = first.toByteArray()
         if (bytes.size > 1_500_000) {
             val second = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 76, second)
+            scaled.compress(Bitmap.CompressFormat.JPEG, 85, second)
             bytes = second.toByteArray()
+        }
+        if (bytes.size > 1_500_000) {
+            val third = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 76, third)
+            bytes = third.toByteArray()
         }
 
         if (scaled !== oriented) scaled.recycle()

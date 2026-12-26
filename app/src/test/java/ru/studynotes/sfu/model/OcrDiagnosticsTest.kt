@@ -30,6 +30,16 @@ class OcrDiagnosticsTest {
         assertNull(OcrDiagnostics.fromJson(null))
     }
 
+    @Test fun partialReviewIsReportedPageByPageAndPersisted() {
+        val d = OcrDiagnostics("op","https://example.test","gpt-5.2","review_partial","",false,32,
+            "second_pass",listOf("reviewed","review_loss"))
+        assertEquals(d,OcrDiagnostics.fromJson(d.toJson()))
+        assertTrue(d.reviewLabel().contains("Частично"))
+        assertEquals(listOf("Стр. 1: перепроверена","Стр. 2: первое чтение: возможная потеря текста"),d.pageReviewLabels())
+        assertEquals(emptyList<String>(), OcrDiagnostics.readPageStatuses(null))
+        assertEquals(listOf("unknown"),OcrDiagnostics.readPageStatuses(org.json.JSONArray().put("invalid")))
+    }
+
     @Test fun reviewFailureIsDistinguishedFromNotRequestedAndSuccess() {
         for (status in listOf("review_failed", "review_rejected", "review_incomplete", "skipped_after_retry", "not_requested", "not_eligible")) {
             val d = OcrDiagnostics("x", "https://example.test", "", status, "", false, 1)

@@ -54,6 +54,8 @@ class UpgradePersistenceTest {
         assertEquals("contextual", reopened.notes.single().ocrMode)
         assertEquals(OcrDiagnostics("legacy-ocr", "https://example.test", "gpt-5.2", "skipped_after_retry", "no_eligible_fragment", false, 48), reopened.notes.single().ocrDiagnostics)
         assertNull(reopened.notes.single().scientificVerification)
+        assertEquals("legacy history", reopened.notes.single().ocrHistory.single().text)
+        assertEquals("legacy-history-id", reopened.notes.single().ocrHistory.single().id)
         val oldNote = reopened.notes.single()
         val draft = "A Fe B"
         val proof = ScientificVerification("applied", oldNote.imagePaths.single(), 2, 4,

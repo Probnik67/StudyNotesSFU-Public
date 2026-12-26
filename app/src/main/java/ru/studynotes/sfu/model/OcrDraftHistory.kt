@@ -142,14 +142,33 @@ object OcrCoverageComparison {
         return prev[b.length]<=budget
     }
 
+    private val proseWords = Regex("[\\p{L}]+")
+    /**
+     * A changed word in otherwise intact prose is not proof of an omission.
+     * Require an equal word count, at least three unchanged words, and no
+     * numbers/equation markers. Never exempt a missing equation or a shortened line.
+     */
+    private fun singleWordChange(old: String, new: String): Boolean {
+        if (equation.containsMatchIn(old) || equation.containsMatchIn(new) ||
+            old.any { it.isDigit() } || new.any { it.isDigit() } ||
+            new.contains("[неразборчиво]", ignoreCase = true)) return false
+        val a = proseWords.findAll(old.lowercase(Locale.ROOT).replace('ё','е')).map { it.value }.toList()
+        val b = proseWords.findAll(new.lowercase(Locale.ROOT).replace('ё','е')).map { it.value }.toList()
+        if (a.size < 4 || a.size != b.size || key(new).length < key(old).length * .85) return false
+        val changed = a.indices.filter { a[it] != b[it] }
+        return changed.size == 1 && b[changed.first()].length >= 3 &&
+            b[changed.first()].length >= a[changed.first()].length * .55
+    }
+
     fun warnings(previous: String, candidate: String): List<String> {
         if (previous.isBlank() || previous == candidate) return emptyList()
         val oldLines = previous.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
         val newLines = candidate.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
-        val keys = buildSet {
+        val windows = buildSet {
             for (i in newLines.indices) for (n in 1..3)
-                if (i+n <= newLines.size) add(key(newLines.subList(i,i+n).joinToString(" ")))
-        }.filter { it.isNotEmpty() }
+                if (i+n <= newLines.size) add(newLines.subList(i,i+n).joinToString(" "))
+        }
+        val keys = windows.map(::key).filter { it.isNotEmpty() }.distinct()
         val formulaKeys = keys.filter { '→' in it || '=' in it }
         fun seen(k: String, options: List<String>, threshold: Double): Boolean =
             options.any { similar(k,it,threshold) }
@@ -164,13 +183,14 @@ object OcrCoverageComparison {
             if (alerts.size >= 7 || !used.add(k)) return@forEach
             if (equation.containsMatchIn(line) && line.count { it.isLetterOrDigit() } >= 4) {
                 if (!seen(k,formulaKeys,.72)) alerts += "Возможная потеря формулы: ${line.take(160)}"
-            } else if (k.length >= 18 && !seen(k,keys,.76)) {
+            } else if (k.length >= 18 && !seen(k,keys,.76) &&
+                !windows.any { singleWordChange(line,it) }) {
                 alerts += "Возможно пропущено: ${line.take(160)}"
             }
         }
         val last = oldLines.lastOrNull()
         if (last != null && key(last).length >= 12 && !seen(key(last),keys,.74) &&
-            alerts.none { it.endsWith(last.take(160)) }) alerts += "Проверь окончание конспекта: ${last.take(160)}"
+            !windows.any { singleWordChange(last,it) } && alerts.none { it.endsWith(last.take(160)) }) alerts += "Проверь окончание конспекта: ${last.take(160)}"
         return alerts.take(8)
     }
 }

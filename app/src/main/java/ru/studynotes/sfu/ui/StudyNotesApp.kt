@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -50,6 +51,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -2490,6 +2492,8 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
     var showVersions by remember(noteId) { mutableStateOf(false) }
     var selectedVersionId by remember(noteId) { mutableStateOf<String?>(null) }
     var showVersionConfirm by remember(noteId) { mutableStateOf(false) }
+    var formulaPreviewText by remember(noteId) { mutableStateOf<String?>(null) }
+    var formulaPreviewFromHistory by remember(noteId) { mutableStateOf(false) }
     var showReanalyzeConfirm by remember(noteId) { mutableStateOf(false) }
     var reanalyzing by remember(noteId) { mutableStateOf(false) }
     var copiedOldDraft by remember(noteId) { mutableStateOf(false) }
@@ -2632,6 +2636,11 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         }) { Text("Версии черновика (${note.ocrHistory.size})") }
                     }
                     if (repository.updateChannel == "test" && !isFinal) {
+                        TextButton(onClick = {
+                            formulaPreviewText = field.text
+                            formulaPreviewFromHistory = false
+                            showOcrDetails = false
+                        }) { Text("Просмотр формул") }
                         val modeLabel = when (note.ocrMode) {
                             "contextual" -> "Распознавание: контекстное (новые правила)"
                             "baseline" -> "Распознавание: обычное (базовый режим)"
@@ -2644,6 +2653,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         } else {
                             Text("Модель: ${diagnostics.model.ifBlank { "не сообщена" }} · ${diagnostics.seconds} с", fontSize = 11.sp)
                             Text("Визуальная перепроверка: ${diagnostics.reviewLabel()}", fontSize = 11.sp)
+                            diagnostics.pageReviewLabels().forEach { Text(it, fontSize = 11.sp) }
                             when (diagnostics.strategy) {
                                 "visual_retry" -> Text("Стратегия: повторное чтение неполного текста", fontSize = 11.sp)
                                 "second_pass" -> Text("Стратегия: второе визуальное чтение", fontSize = 11.sp)
@@ -2724,6 +2734,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         version.diagnostics?.let {
                             Text("Модель: ${it.model} · ${it.seconds} с", fontSize = 11.sp)
                             Text("Визуальная перепроверка: ${it.reviewLabel()}", fontSize = 11.sp)
+                            it.pageReviewLabels().forEach { label -> Text(label, fontSize = 11.sp) }
                         }
                         if (version.imagePaths != note.imagePaths)
                             Text("Состав или порядок фотографий изменился. Текст можно копировать, но нельзя восстановить вместе с прежней разметкой.", fontSize = 12.sp)
@@ -2732,6 +2743,11 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                             clipboard.setPrimaryClip(ClipData.newPlainText("Версия черновика", version.text))
                             message = "Версия скопирована"
                         }) { Text("Копировать версию") }
+                        TextButton(onClick = {
+                            formulaPreviewText = version.text
+                            formulaPreviewFromHistory = true
+                            showVersions = false
+                        }) { Text("Просмотр формул") }
                         Text(version.text, fontSize = 13.sp)
                     }
                 }
@@ -2745,6 +2761,27 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
             dismissButton = { TextButton(onClick = { showVersions = false }) { Text("Закрыть") } }
         )
     }
+    formulaPreviewText?.let { preview ->
+        fun closePreview() {
+            formulaPreviewText = null
+            if (formulaPreviewFromHistory) showVersions = true else showOcrDetails = true
+        }
+        AlertDialog(
+            onDismissRequest = { closePreview() },
+            title = { Text("Просмотр формул") },
+            text = {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Моноширинный текст без переноса строк. Длинные формулы можно прокручивать вправо.", fontSize = 12.sp)
+                    Box(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                        Text(preview, fontFamily = FontFamily.Monospace, softWrap = false, fontSize = 13.sp,
+                            modifier = Modifier.horizontalScroll(rememberScrollState()).testTag("formula-preview"))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { closePreview() }) { Text("Закрыть") } }
+        )
+    }
+
     if (showVersionConfirm) {
         AlertDialog(
             onDismissRequest = { showVersionConfirm = false },
