@@ -2592,6 +2592,15 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            if (repository.updateChannel == "test" && !isFinal) {
+                val modeLabel = when (note.ocrMode) {
+                    "contextual" -> "Распознавание: контекстное (новые правила)"
+                    "baseline" -> "Распознавание: обычное (базовый режим)"
+                    else -> "Распознавание: сервер не сообщил режим"
+                }
+                Text(modeLabel, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
             scientificVerification?.let { verification ->
                 val isCurrent = verification.matches(field.text)
                 val pageNumber = note.imagePaths.indexOf(verification.imagePath) + 1
