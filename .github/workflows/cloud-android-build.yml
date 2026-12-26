@@ -6,6 +6,7 @@ on:
     branches:
       - feature/ocr-contextual-v0865
       - feature/backend-route-v0866
+      - feature/ocr-reanalyze-v0867
   pull_request:
     branches:
       - main

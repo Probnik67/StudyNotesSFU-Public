@@ -821,6 +821,22 @@ class AppRepository(private val context: Context) {
         )
     }
 
+    /** Test-only: do not replace a final, missing, empty, or concurrently edited draft. */
+    fun replaceTestDraftIfUnchanged(
+        expected: Note,
+        text: String,
+        uncertain: List<UncertainRange>,
+        pageLinks: List<PageLink>,
+        sourceAnchors: List<SourceAnchor>,
+        ocrMode: String,
+        scientificVerification: ScientificVerification?
+    ): Boolean {
+        val current = noteById(expected.id) ?: return false
+        if (current != expected || text.isBlank() || !canReanalyzeTestDraft(updateChannel, current)) return false
+        updateDraft(current.id, text, uncertain, pageLinks, sourceAnchors, ocrMode, scientificVerification)
+        return true
+    }
+
     fun saveEditedDraft(noteId: String, text: String, uncertain: List<UncertainRange>, sourceAnchors: List<SourceAnchor>,
                         scientificVerification: ScientificVerification? = null) =
         updateNote(noteId) { n ->

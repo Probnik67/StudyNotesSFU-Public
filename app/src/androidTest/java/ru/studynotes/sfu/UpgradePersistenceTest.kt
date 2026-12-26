@@ -95,5 +95,34 @@ class UpgradePersistenceTest {
         assertEquals(BackendRoute.PRIMARY.url, primary.backendUrl)
         assertEquals(notes, primary.notes)
         assertEquals(cost, primary.localOpenAiCostUsd, 0.000001)
+
+        // Test a manual archived draft with its original photo, without network.
+        val sample = primary.createManualNote("Test draft", today)
+        val samplePhoto = File(ctx.filesDir, "notes/${sample.id}/test-photo.png")
+        photo.copyTo(samplePhoto, overwrite = true)
+        primary.addImage(sample.id, samplePhoto.absolutePath)
+        primary.updateDraft(sample.id, "old draft", emptyList(), emptyList(), emptyList(), "contextual")
+        val initialDraft = primary.noteById(sample.id)!!
+        assertFalse(canReanalyzeTestDraft("stable", initialDraft))
+        primary.setUpdateChannel("test")
+        assertTrue(canReanalyzeTestDraft(primary.updateChannel, initialDraft))
+        assertFalse(primary.replaceTestDraftIfUnchanged(initialDraft, "", emptyList(), emptyList(), emptyList(), "contextual", null))
+        assertEquals("old draft", primary.noteById(sample.id)!!.draftText)
+        primary.saveEditedDraft(sample.id, "edited draft", emptyList(), emptyList())
+        assertFalse(primary.replaceTestDraftIfUnchanged(initialDraft, "stale result", emptyList(), emptyList(), emptyList(), "contextual", null))
+        assertEquals("edited draft", primary.noteById(sample.id)!!.draftText)
+        val edited = primary.noteById(sample.id)!!
+        assertTrue(primary.replaceTestDraftIfUnchanged(edited, "new draft", emptyList(), emptyList(), emptyList(), "contextual", null))
+        val checked = AppRepository(ctx)
+        assertEquals("new draft", checked.noteById(sample.id)!!.draftText)
+        assertEquals(edited.imagePaths, checked.noteById(sample.id)!!.imagePaths)
+        assertArrayEquals(photoBytes, samplePhoto.readBytes())
+        assertEquals(notes, checked.notes.filter { it.id != sample.id })
+        assertEquals(cost, checked.localOpenAiCostUsd, 0.000001)
+        checked.makeFinal(sample.id, "clean copy")
+        val finalNote = checked.noteById(sample.id)!!
+        assertFalse(canReanalyzeTestDraft("test", finalNote))
+        assertFalse(checked.replaceTestDraftIfUnchanged(finalNote, "replacement", emptyList(), emptyList(), emptyList(), "contextual", null))
+        assertEquals("clean copy", checked.noteById(sample.id)!!.finalText)
     }
 }

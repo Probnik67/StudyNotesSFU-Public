@@ -2481,6 +2481,98 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
     var syncingFinal by remember { mutableStateOf(false) }
     var zoomStartIndex by remember { mutableStateOf<Int?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showReanalyzeConfirm by remember(noteId) { mutableStateOf(false) }
+    var reanalyzing by remember(noteId) { mutableStateOf(false) }
+    var copiedOldDraft by remember(noteId) { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = reanalyzing) { }
+
+    fun reanalyzeSavedPages() {
+        if (reanalyzing || syncingFinal || !canReanalyzeTestDraft(repository.updateChannel, note)) return
+        if (repository.backendUrl.isBlank()) {
+            message = "Ошибка: сначала укажи адрес backend в настройках."
+            return
+        }
+        reanalyzing = true
+        message = "Повторное распознавание сохранённых страниц…"
+        scope.launch {
+            // Save current edits before the paid request; preserve them on failure.
+            val expected = runCatching {
+                repository.saveEditedDraft(noteId, field.text, uncertain, sourceAnchors, scientificVerification)
+                repository.noteById(noteId) ?: error("Конспект не найден")
+            }.getOrElse {
+                message = "Не удалось сохранить текущий черновик: ${it.message}"
+                reanalyzing = false
+                return@launch
+            }
+            note = expected
+            if (!canReanalyzeTestDraft(repository.updateChannel, expected)) {
+                message = "Повторное распознавание этого черновика недоступно."
+                reanalyzing = false
+                return@launch
+            }
+            val lesson = expected.lessonId?.let { repository.lessonByIdAnySubgroup(it) }
+            val url = repository.backendUrl
+            val started = System.nanoTime()
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    AiBackendClient(url).analyze(expected, lesson) { stage ->
+                        scope.launch { message = stage }
+                    }
+                }
+            }
+            repository.recordCloudRequest((System.nanoTime() - started) / 1_000_000_000.0)
+            result.onSuccess { draft ->
+                repository.recordOpenAiOperationUsage(draft.operationId, draft.usage.inputTokens,
+                    draft.usage.cachedInputTokens, draft.usage.outputTokens, draft.usage.costUsd)
+                val replaced = repository.replaceTestDraftIfUnchanged(expected, draft.text, draft.uncertainRanges,
+                    draft.pageLinks, draft.sourceAnchors, draft.ocrMode, draft.scientificVerification)
+                if (replaced) {
+                    note = repository.noteById(noteId)!!
+                    val raw = note.draftText
+                    val displayed = if (note.ocrMode == "contextual") raw else repairPhysicalWordBreaks(raw)
+                    field = TextFieldValue(displayed)
+                    sourceAnchors = if (displayed == raw) note.sourceAnchors else adjustSourceAnchors(raw, displayed, note.sourceAnchors)
+                    uncertain = if (note.ocrMode == "contextual") adjustUncertainRanges(raw, displayed, note.uncertainRanges) else emptyList()
+                    scientificVerification = note.scientificVerification?.afterEdit(raw, displayed)
+                    selectedImage = note.imagePaths.firstOrNull()
+                    message = "Черновик перераспознан. Стоимость анализа: ${formatUsd(draft.usage.costUsd)}"
+                } else {
+                    message = "Новый результат не заменил предыдущий черновик: пустой ответ или запись изменилась."
+                }
+            }.onFailure { error ->
+                if (error is AiBackendClient.BillableAnalyzeException) {
+                    repository.recordOpenAiOperationUsage(error.operationId, error.usage.inputTokens,
+                        error.usage.cachedInputTokens, error.usage.outputTokens, error.usage.costUsd)
+                }
+                message = "Ошибка повторного распознавания: ${error.message}. Предыдущий черновик сохранён."
+            }
+            reanalyzing = false
+        }
+    }
+
+    if (showReanalyzeConfirm) {
+        AlertDialog(
+            onDismissRequest = { showReanalyzeConfirm = false },
+            title = { Text("Перераспознать страницы?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Сохранённые фотографии снова отправятся в OpenAI. Это платный запрос. Новый черновик заменит предыдущий только после успешной обработки. Оригиналы останутся без изменений.")
+                    TextButton(onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Предыдущий черновик", field.text))
+                        copiedOldDraft = true
+                    }) { Text(if (copiedOldDraft) "Предыдущий текст скопирован" else "Копировать текущий черновик") }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showReanalyzeConfirm = false
+                    reanalyzeSavedPages()
+                }) { Text("Перераспознать") }
+            },
+            dismissButton = { TextButton(onClick = { showReanalyzeConfirm = false }) { Text("Отмена") } }
+        )
+    }
 
     fun imageForCursor(cursor: Int): String? =
         sourceAnchors.firstOrNull { cursor >= it.textStart && cursor < it.textEnd }?.imagePath
@@ -2509,7 +2601,7 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
         topBar = {
             TopAppBar(
                 title = { Text(if (isFinal) "Чистовик" else "Черновик") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Назад") } }
+                navigationIcon = { IconButton(onClick = onBack, enabled = !reanalyzing) { Icon(Icons.Default.ArrowBack, "Назад") } }
             )
         }
     ) { pad ->
@@ -2527,7 +2619,19 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                     Text(note.subject, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1)
                     Text(note.date.toString(), fontSize = 12.sp)
                 }
-                TextButton(onClick = { showDeleteConfirm = true }) {
+                if (canReanalyzeTestDraft(repository.updateChannel, note)) {
+                    TextButton(
+                        onClick = { copiedOldDraft = false; showReanalyzeConfirm = true },
+                        enabled = !reanalyzing && !syncingFinal,
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        if (reanalyzing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Default.Refresh, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (reanalyzing) "Обработка…" else "Перераспознать", fontSize = 12.sp)
+                    }
+                }
+                TextButton(onClick = { showDeleteConfirm = true }, enabled = !reanalyzing) {
                     Icon(Icons.Default.DeleteOutline, null, tint = MaterialTheme.colorScheme.error)
                 }
             }
@@ -2640,6 +2744,7 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
 
             OutlinedTextField(
                 value = field,
+                readOnly = reanalyzing,
                 onValueChange = { nv ->
                     val repaired = if (note.ocrMode == "contextual") nv.text else repairPhysicalWordBreaks(nv.text)
                     val selection = nv.selection.start.coerceAtMost(repaired.length)
@@ -2663,7 +2768,7 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                     repository.saveEditedDraft(noteId, field.text, uncertain, sourceAnchors, scientificVerification)
                     note = repository.noteById(noteId)!!
                     message = "Черновик сохранён"
-                }, Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Сохранить") }
+                }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), enabled = !reanalyzing && !syncingFinal) { Text("Сохранить") }
                 Button(onClick = {
                     repository.makeFinal(noteId, field.text)
                     note = repository.noteById(noteId)!!
@@ -2689,7 +2794,7 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                         }
                         syncingFinal = false
                     }
-                }, enabled = !syncingFinal, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(if (syncingFinal) "Сохранение..." else "Чистовик") }
+                }, enabled = !syncingFinal && !reanalyzing, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(if (syncingFinal) "Сохранение..." else "Чистовик") }
             }
             if (isFinal) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2740,7 +2845,7 @@ private fun cropSourcePreview(
 ): android.graphics.Bitmap {
     val h = bitmap.height
     val w = bitmap.width
-    if (h <= 1 || w <= 1) return bitmap
+    if (h <= 1 || w <= 1 || w > h * 1.10f) return bitmap
 
     // Новые OCR-конспекты имеют реальные координаты строки от backend.
     // Берём самый узкий подходящий anchor: так границы соседних строк не смогут
