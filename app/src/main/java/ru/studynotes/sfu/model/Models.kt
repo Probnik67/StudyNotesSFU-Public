@@ -51,7 +51,8 @@ data class Note(
     val sourceAnchors: List<SourceAnchor> = emptyList(),
     val status: NoteStatus = NoteStatus.LOCAL,
     val ocrMode: String = "",
-    val scientificVerification: ScientificVerification? = null
+    val scientificVerification: ScientificVerification? = null,
+    val ocrDiagnostics: OcrDiagnostics? = null
 )
 
 enum class HomeworkBindingMode { MANUAL, NEXT_LESSON, NO_DEADLINE }

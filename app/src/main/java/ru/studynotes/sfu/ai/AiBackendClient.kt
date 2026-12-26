@@ -34,7 +34,8 @@ class AiBackendClient(private val baseUrl: String) {
         val operationId: String,
         val usage: UsageInfo,
         val ocrMode: String = "",
-        val scientificVerification: ScientificVerification? = null
+        val scientificVerification: ScientificVerification? = null,
+        val diagnostics: OcrDiagnostics? = null
     )
 
     class BillableAnalyzeException(
@@ -63,15 +64,39 @@ class AiBackendClient(private val baseUrl: String) {
     private data class PreparedImage(val pageIndex: Int, val bytes: ByteArray)
     private data class NormalizedText(val text: String, val offsetMap: IntArray)
 
-    fun health(): String {
-        val conn = open("GET", "/health")
+    fun health(): BackendHealth {
+        require(baseUrl.isNotBlank()) { "Адрес backend не настроен" }
+        // Unique URL + no-cache headers; a redirect or HTML page is not a health response.
+        val conn = (URL(baseUrl.trimEnd('/') + "/health?probe=" + UUID.randomUUID()).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            useCaches = false
+            instanceFollowRedirects = false
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Cache-Control", "no-cache, no-store")
+            setRequestProperty("Pragma", "no-cache")
+        }
         return try {
-            if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-            conn.inputStream.bufferedReader().use { it.readText() }
+            val code = conn.responseCode
+            if (code != 200) error("HTTP $code")
+            val body = conn.inputStream.reader(Charsets.UTF_8).use { reader ->
+                val buffer = CharArray(4096)
+                val result = StringBuilder()
+                while (true) {
+                    val count = reader.read(buffer)
+                    if (count < 0) break
+                    result.append(buffer, 0, count)
+                    require(result.length <= 16_384) { "Слишком большой ответ /health" }
+                }
+                result.toString()
+            }
+            BackendHealth.parse(body)
         } finally { conn.disconnect() }
     }
 
     fun analyze(note: Note, lesson: Lesson?, onProgress: (String) -> Unit = {}): DraftResult {
+        val started = System.nanoTime()
         val prepared = note.imagePaths.mapIndexed { index, path ->
             onProgress("Подготовка фотографии ${index + 1}/${note.imagePaths.size}…")
             PreparedImage(index, optimizeForUpload(File(path)))
@@ -150,7 +175,16 @@ class AiBackendClient(private val baseUrl: String) {
             root.optString("operationId", operationId).ifBlank { operationId },
             parseUsage(root.optJSONObject("usage")),
             ocrMode,
-            science
+            science,
+            OcrDiagnostics(
+                operationId = root.optString("operationId", operationId).ifBlank { operationId },
+                backendUrl = baseUrl,
+                model = root.optString("ocrModel"),
+                visualReview = root.optString("ocrReview"),
+                scienceReview = root.optJSONObject("scientificVerification")?.optString("status").orEmpty(),
+                sameAsPrevious = note.draftText.takeIf { it.isNotBlank() }?.let { it == text },
+                seconds = ((System.nanoTime() - started) / 1_000_000_000L).toInt().coerceAtLeast(0)
+            )
         )
     }
 

@@ -2374,7 +2374,7 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
                         result.onSuccess { draft ->
                             repository.recordOpenAiOperationUsage(draft.operationId, draft.usage.inputTokens, draft.usage.cachedInputTokens, draft.usage.outputTokens, draft.usage.costUsd)
                             repository.updateDraft(noteId, draft.text, draft.uncertainRanges, draft.pageLinks, draft.sourceAnchors,
-                                draft.ocrMode, draft.scientificVerification)
+                                draft.ocrMode, draft.scientificVerification, draft.diagnostics)
                             refreshNote()
                             info = "Черновик готов. Стоимость анализа: ${formatUsd(draft.usage.costUsd)}"
                         }.onFailure { error ->
@@ -2428,7 +2428,7 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
                         result.onSuccess { draft ->
                             repository.recordOpenAiOperationUsage(draft.operationId, draft.usage.inputTokens, draft.usage.cachedInputTokens, draft.usage.outputTokens, draft.usage.costUsd)
                             repository.updateDraft(noteId, draft.text, draft.uncertainRanges, draft.pageLinks, draft.sourceAnchors,
-                                draft.ocrMode, draft.scientificVerification)
+                                draft.ocrMode, draft.scientificVerification, draft.diagnostics)
                             refreshNote()
                             info = "Черновик перераспознан. Стоимость анализа: ${formatUsd(draft.usage.costUsd)}"
                         }.onFailure { error ->
@@ -2525,7 +2525,7 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                 repository.recordOpenAiOperationUsage(draft.operationId, draft.usage.inputTokens,
                     draft.usage.cachedInputTokens, draft.usage.outputTokens, draft.usage.costUsd)
                 val replaced = repository.replaceTestDraftIfUnchanged(expected, draft.text, draft.uncertainRanges,
-                    draft.pageLinks, draft.sourceAnchors, draft.ocrMode, draft.scientificVerification)
+                    draft.pageLinks, draft.sourceAnchors, draft.ocrMode, draft.scientificVerification, draft.diagnostics)
                 if (replaced) {
                     note = repository.noteById(noteId)!!
                     val raw = note.draftText
@@ -2535,7 +2535,7 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                     uncertain = if (note.ocrMode == "contextual") adjustUncertainRanges(raw, displayed, note.uncertainRanges) else emptyList()
                     scientificVerification = note.scientificVerification?.afterEdit(raw, displayed)
                     selectedImage = note.imagePaths.firstOrNull()
-                    message = "Черновик перераспознан. Стоимость анализа: ${formatUsd(draft.usage.costUsd)}"
+                    message = if (draft.diagnostics?.sameAsPrevious == true) "Получен новый ответ: текст полностью совпадает с предыдущим. Стоимость: ${formatUsd(draft.usage.costUsd)}" else "Черновик перераспознан. Стоимость анализа: ${formatUsd(draft.usage.costUsd)}"
                 } else {
                     message = "Новый результат не заменил предыдущий черновик: пустой ответ или запись изменилась."
                 }
@@ -2703,6 +2703,20 @@ private fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -
                     else -> "Распознавание: сервер не сообщил режим"
                 }
                 Text(modeLabel, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val diagnostics = note.ocrDiagnostics
+                if (diagnostics == null) {
+                    Text("Подробности последнего анализа отсутствуют. Появятся после следующего распознавания.", fontSize = 11.sp)
+                } else {
+                    Text("Модель: ${diagnostics.model.ifBlank { "не сообщена" }} · ${diagnostics.seconds} с", fontSize = 11.sp)
+                    Text("Визуальная перепроверка: ${diagnostics.reviewLabel()}", fontSize = 11.sp)
+                    Text("Научная проверка: ${diagnostics.scienceLabel()}", fontSize = 11.sp)
+                    diagnostics.sameAsPrevious?.let { same ->
+                        Text(if (same) "Текст полностью совпал с предыдущим черновиком" else "Текст отличается от предыдущего черновика",
+                            fontSize = 11.sp)
+                    }
+                    Text("Сервер: ${diagnostics.backendUrl}", fontSize = 11.sp)
+                    Text("Запрос: ${diagnostics.operationId}", fontSize = 11.sp)
+                }
             }
 
             scientificVerification?.let { verification ->
@@ -3045,6 +3059,31 @@ private fun SettingsScreen(repository: AppRepository, onRefresh: () -> Unit, onB
     val context = LocalContext.current
     var testing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var backendCheckSucceeded by remember { mutableStateOf(false) }
+    fun networkFingerprint(): String {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val network = manager.activeNetwork ?: return "offline"
+        val caps = manager.getNetworkCapabilities(network)
+        return "${network.networkHandle}:${caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)}"
+    }
+    var observedNetwork by remember { mutableStateOf(networkFingerprint()) }
+    var networkGeneration by remember { mutableIntStateOf(0) }
+    var checkedAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            val actual = networkFingerprint()
+            if (actual != observedNetwork) {
+                observedNetwork = actual
+                networkGeneration++
+                backendCheckSucceeded = false
+                message = if (actual == "offline") "Нет сети. Ответ сервера не подтверждён." else "Сеть изменилась. Проверь подключение снова."
+            } else if (backendCheckSucceeded && android.os.SystemClock.elapsedRealtime() - checkedAt >= 60_000L) {
+                backendCheckSucceeded = false
+                message = "Проверка устарела. Проверь подключение снова."
+            }
+        }
+    }
     var subgroupSyncing by remember { mutableStateOf(false) }
     var subgroupMessage by remember { mutableStateOf<String?>(null) }
     var updateChecking by remember { mutableStateOf(false) }
@@ -3291,6 +3330,7 @@ subgroupMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorSch
                                             onClick = {
                                                 repository.setBackendUrl(route.url)
                                                 activeBackendUrl = repository.backendUrl
+                                                backendCheckSucceeded = false
                                                 message = null
                                                 onRefresh()
                                             },
@@ -3351,12 +3391,33 @@ subgroupMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorSch
                         Button(
                             onClick = {
                                 testing = true
+                                backendCheckSucceeded = false
                                 message = null
+                                val url = activeBackendUrl
+                                val network = networkFingerprint()
+                                val generation = networkGeneration
                                 scope.launch {
                                     val started = System.nanoTime()
-                                    val result = runCatching { withContext(Dispatchers.IO) { AiBackendClient(repository.backendUrl).health() } }
+                                    val result = runCatching { withContext(Dispatchers.IO) { AiBackendClient(url).health() } }
                                     repository.recordCloudRequest((System.nanoTime() - started) / 1_000_000_000.0)
-                                    message = result.fold({ "Соединение работает." }, { "Не удалось подключиться: ${it.message}" })
+                                    if (network != networkFingerprint() || generation != networkGeneration || url != repository.backendUrl) {
+                                        message = "Сеть или адрес изменились во время проверки. Повтори проверку."
+                                    } else {
+                                        result.onSuccess { health ->
+                                            backendCheckSucceeded = true
+                                            checkedAt = android.os.SystemClock.elapsedRealtime()
+                                            val time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
+                                            message = "Ответ сервера получен в $time. Backend: ${health.version}" +
+                                                if (health.model.isNotBlank()) " · ${health.model}" else ""
+                                        }.onFailure { error ->
+                                            message = when (error) {
+                                                is java.net.SocketTimeoutException -> "Нет ответа от сервера: истекло время ожидания."
+                                                is java.net.UnknownHostException -> "Нет ответа от сервера: адрес не разрешён."
+                                                is java.io.IOException -> "Не удалось подключиться к серверу: ${error.message}"
+                                                else -> "Соединение не подтверждено: ${error.message}"
+                                            }
+                                        }
+                                    }
                                     testing = false
                                     onRefresh()
                                 }
@@ -3365,7 +3426,7 @@ subgroupMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorSch
                             enabled = !testing
                         ) { Text(if (testing) "Проверка…" else "Проверить подключение") }
                         message?.let {
-                            Text(it, fontSize = 12.sp, color = if (it.startsWith("Соединение")) Color(0xFF168B63) else MaterialTheme.colorScheme.error)
+                            Text(it, fontSize = 12.sp, color = if (backendCheckSucceeded) Color(0xFF168B63) else MaterialTheme.colorScheme.error)
                         }
                     }
                 }

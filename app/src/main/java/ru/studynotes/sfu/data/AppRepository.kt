@@ -808,7 +808,8 @@ class AppRepository(private val context: Context) {
         pageLinks: List<PageLink>,
         sourceAnchors: List<SourceAnchor>,
         ocrMode: String = "",
-        scientificVerification: ScientificVerification? = null
+        scientificVerification: ScientificVerification? = null,
+        diagnostics: OcrDiagnostics? = null
     ) = updateNote(noteId) { n ->
         n.copy(
             draftText = text,
@@ -817,7 +818,8 @@ class AppRepository(private val context: Context) {
             sourceAnchors = sourceAnchors,
             status = NoteStatus.DRAFT_READY,
             ocrMode = ocrMode,
-            scientificVerification = scientificVerification
+            scientificVerification = scientificVerification,
+            ocrDiagnostics = diagnostics
         )
     }
 
@@ -829,11 +831,12 @@ class AppRepository(private val context: Context) {
         pageLinks: List<PageLink>,
         sourceAnchors: List<SourceAnchor>,
         ocrMode: String,
-        scientificVerification: ScientificVerification?
+        scientificVerification: ScientificVerification?,
+        diagnostics: OcrDiagnostics? = null
     ): Boolean {
         val current = noteById(expected.id) ?: return false
         if (current != expected || text.isBlank() || !canReanalyzeTestDraft(updateChannel, current)) return false
-        updateDraft(current.id, text, uncertain, pageLinks, sourceAnchors, ocrMode, scientificVerification)
+        updateDraft(current.id, text, uncertain, pageLinks, sourceAnchors, ocrMode, scientificVerification, diagnostics)
         return true
     }
 
@@ -967,6 +970,7 @@ class AppRepository(private val context: Context) {
             put("createdAt", n.createdAt.toString()); put("status", n.status.name); put("draftText", n.draftText); put("finalText", n.finalText)
             if (n.ocrMode.isNotBlank()) put("ocrMode", n.ocrMode)
             n.scientificVerification?.let { put("scientificVerification", ScientificVerificationCodec.toJson(it)) }
+            n.ocrDiagnostics?.let { put("ocrDiagnostics", it.toJson()) }
             put("images", JSONArray(n.imagePaths))
             put("uncertain", JSONArray().apply { n.uncertainRanges.forEach { r -> put(JSONObject().put("start", r.start).put("end", r.end)) } })
             put("pageLinks", JSONArray().apply { n.pageLinks.forEach { p -> put(JSONObject().put("imagePath", p.imagePath).put("textStart", p.textStart).put("textEnd", p.textEnd)) } })
@@ -1226,7 +1230,8 @@ class AppRepository(private val context: Context) {
                     sourceAnchors = List(sourceAnchors.length()) { j -> sourceAnchors.getJSONObject(j).let { SourceAnchor(it.getString("imagePath"), it.getInt("textStart"), it.getInt("textEnd"), it.optInt("yTop", 0), it.optInt("yBottom", 1000)) } },
                     status = NoteStatus.valueOf(o.optString("status", NoteStatus.LOCAL.name)),
                     ocrMode = o.optString("ocrMode"),
-                    scientificVerification = ScientificVerificationCodec.fromStorage(o.optJSONObject("scientificVerification"), draftText, imagePaths)
+                    scientificVerification = ScientificVerificationCodec.fromStorage(o.optJSONObject("scientificVerification"), draftText, imagePaths),
+                    ocrDiagnostics = OcrDiagnostics.fromJson(o.optJSONObject("ocrDiagnostics"))
                 )
             }.toMutableList()
 
