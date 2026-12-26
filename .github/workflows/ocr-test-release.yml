@@ -62,60 +62,7 @@ jobs:
           python3 - "$RUNNER_TEMP/old-cert" "$RUNNER_TEMP/new-cert" <<'PY'
           import re, sys
           from pathlib import Path
-          pattern = re.compile(r'^Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F]{64})\s*
-          "$tools/aapt" dump badging "$new" > "$RUNNER_TEMP/new-badging"
-          grep -F "package: name='ru.studynotes.sfu' versionCode='92' versionName='0.8.65'" "$RUNNER_TEMP/new-badging"
-          sha256sum "$new"
-      - name: Upload verified signed APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: StudyNotesSFU-v0.8.65-signed
-          path: signed/StudyNotesSFU-v0.8.65-release.apk
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Publish only to existing Test channel
-        env:
-          UPDATES_DEPLOY_KEY_BASE64: ${{ secrets.UPDATES_DEPLOY_KEY_BASE64 }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "$UPDATES_DEPLOY_KEY_BASE64"
-          umask 077
-          key="$RUNNER_TEMP/studynotes-updates"
-          known="$RUNNER_TEMP/studynotes-known-hosts"
-          trap 'rm -f "$key" "$known"' EXIT
-          printf '%s' "$UPDATES_DEPLOY_KEY_BASE64" | tr -cd 'A-Za-z0-9+/=' | base64 --decode > "$key"
-          chmod 600 "$key"
-          ssh-keyscan -t ed25519 github.com > "$known" 2>/dev/null
-          ssh-keygen -lf "$known" | grep -F 'SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU'
-          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known"
-          python3 - <<'PY'
-          from pathlib import Path
-          import json, shutil
-          d = Path("updates")
-          p = d / "test.json"
-          prior = json.loads(p.read_text(encoding="utf-8"))
-          assert prior["versionCode"] == 90 and prior["versionName"] == "0.8.63", "Test channel changed; do not overwrite"
-          source = Path("signed/StudyNotesSFU-v0.8.65-release.apk")
-          target = d / "apk/StudyNotesSFU-v0.8.65-release.apk"
-          assert not target.exists(), "Version already exists"
-          shutil.copyfile(source, target)
-          shutil.copyfile(source, d / "apk/StudyNotesSFU-test-latest.apk")
-          metadata = {"versionCode": 92, "versionName": "0.8.65",
-                      "apkUrl": "https://raw.githubusercontent.com/Probnik67/StudyNotesSFU-Updates/main/apk/StudyNotesSFU-v0.8.65-release.apk",
-                      "notes": "Тест OCR: новые правила при подключении экспериментального backend. Режим отображается в черновике.",
-                      "required": False}
-          p.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-          PY
-          cd updates
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- test.json apk/StudyNotesSFU-v0.8.65-release.apk apk/StudyNotesSFU-test-latest.apk
-          git diff --cached --quiet -- stable.json
-          git commit -m 'Publish signed StudyNotesSFU 0.8.65 to Test only'
-          git push git@github.com:Probnik67/StudyNotesSFU-Updates.git HEAD:main
-, re.M)
+          pattern = re.compile(r'^Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F]{64})\s*$', re.M)
           def signer(path):
               data = Path(path).read_text()
               values = pattern.findall(data)
