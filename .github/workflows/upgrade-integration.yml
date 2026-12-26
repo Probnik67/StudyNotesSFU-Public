@@ -2,7 +2,7 @@ name: Android Upgrade Integration
 on:
   workflow_dispatch:
   push:
-    branches: [feature/ocr-contextual-v0865]
+    branches: [feature/ocr-contextual-v0865, feature/backend-route-v0866]
   pull_request:
     branches: [main]
 permissions:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          ref: f41d10b3897c9323124251b9b59b155238740ce9
+          ref: 66bb7bd2a3dc57fc692c4a429eca6c5167119c21
           path: legacy
       - uses: actions/setup-java@v4
         with:

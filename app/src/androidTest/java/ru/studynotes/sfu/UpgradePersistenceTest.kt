@@ -78,5 +78,22 @@ class UpgradePersistenceTest {
         assertEquals(next.date, bound.dueDate)
         assertEquals(next.id, bound.targetLessonId)
         assertEquals(bound, AppRepository(ctx).homeworks.first { it.id == pending.id })
+        val saved = AppRepository(ctx)
+        val tokens = saved.localOpenAiInputTokens
+        val cost = saved.localOpenAiCostUsd
+        val notes = saved.notes.toList()
+        val homeworks = saved.homeworks.toList()
+        saved.setBackendUrl(BackendRoute.DIRECT.url)
+        val direct = AppRepository(ctx)
+        assertEquals(BackendRoute.DIRECT.url, direct.backendUrl)
+        assertEquals(tokens, direct.localOpenAiInputTokens)
+        assertEquals(cost, direct.localOpenAiCostUsd, 0.000001)
+        assertEquals(notes, direct.notes)
+        assertEquals(homeworks, direct.homeworks)
+        direct.setBackendUrl(BackendRoute.PRIMARY.url)
+        val primary = AppRepository(ctx)
+        assertEquals(BackendRoute.PRIMARY.url, primary.backendUrl)
+        assertEquals(notes, primary.notes)
+        assertEquals(cost, primary.localOpenAiCostUsd, 0.000001)
     }
 }

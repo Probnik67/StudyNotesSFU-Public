@@ -3170,7 +3170,36 @@ subgroupMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorSch
                             Spacer(Modifier.width(10.dp))
                             Text("Подключение", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                         }
-                        Text("Backend: ${repository.backendUrl}", fontSize = 12.sp, color = Color(0xFF6E667B))
+                        var activeBackendUrl by remember { mutableStateOf(repository.backendUrl) }
+                        Text("Backend: ${activeBackendUrl}", fontSize = 12.sp, color = Color(0xFF6E667B))
+                        if (ownerTestMode) {
+                            Text("Адрес подключения", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BackendRoute.entries.forEach { route ->
+                                    val selected = activeBackendUrl == route.url
+                                    if (selected) {
+                                        Button(onClick = {}, modifier = Modifier.weight(1f), enabled = !testing) {
+                                            Text(route.label, fontSize = 12.sp)
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = {
+                                                repository.setBackendUrl(route.url)
+                                                activeBackendUrl = repository.backendUrl
+                                                message = null
+                                                onRefresh()
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            enabled = !testing
+                                        ) { Text(route.label, fontSize = 12.sp) }
+                                    }
+                                }
+                            }
+                            if (activeBackendUrl == BackendRoute.DIRECT.url) {
+                                Text("Прямой адрес закреплён за текущей сборкой backend. После следующего обновления сервера верни основной адрес.",
+                                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
 
                         val backendDeviceKeyId = remember {
                             ru.studynotes.sfu.security.DeviceSigningKey.keyId()
