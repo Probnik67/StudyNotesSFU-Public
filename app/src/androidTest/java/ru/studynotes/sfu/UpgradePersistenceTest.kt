@@ -50,6 +50,22 @@ class UpgradePersistenceTest {
         val reopened = AppRepository(ctx)
         assertEquals(repo.homeworks, reopened.homeworks)
         assertEquals(repo.notes, reopened.notes)
+        // New field is absent from legacy state; opt-in metadata survives a save/reopen.
+        assertEquals("", reopened.notes.single().ocrMode)
+        assertNull(reopened.notes.single().scientificVerification)
+        val oldNote = reopened.notes.single()
+        val draft = "A Fe B"
+        val proof = ScientificVerification("applied", oldNote.imagePaths.single(), 2, 4,
+            "Fe", listOf(ScientificSource("Reference", "https://openstax.org/books/chemistry-2e")))
+        reopened.updateDraft(oldNote.id, draft, listOf(UncertainRange(2, 4)),
+            listOf(PageLink(oldNote.imagePaths.single(), 0, draft.length)), emptyList(), "contextual", proof)
+        val afterOcr = AppRepository(ctx)
+        assertEquals("contextual", afterOcr.notes.single().ocrMode)
+        assertEquals(proof, afterOcr.notes.single().scientificVerification)
+        afterOcr.saveEditedDraft(oldNote.id, "A Mn B", emptyList(), emptyList())
+        val afterEdit = AppRepository(ctx).notes.single().scientificVerification
+        assertNotNull(afterEdit)
+        assertFalse(afterEdit!!.active)
         val today = LocalDate.now()
         val source = Lesson(id="integration-source", date=today, subject="Integration chemistry", kind="Practice",
             start=LocalTime.of(10,0), end=LocalTime.of(11,0))

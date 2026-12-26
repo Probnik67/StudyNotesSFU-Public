@@ -949,7 +949,7 @@ class AppRepository(private val context: Context) {
         notes.forEach { n -> notesJson.put(JSONObject().apply {
             put("id", n.id); put("lessonId", n.lessonId); put("subject", n.subject); put("date", n.date.toString())
             put("createdAt", n.createdAt.toString()); put("status", n.status.name); put("draftText", n.draftText); put("finalText", n.finalText)
-            put("ocrMode", n.ocrMode)
+            if (n.ocrMode.isNotBlank()) put("ocrMode", n.ocrMode)
             n.scientificVerification?.let { put("scientificVerification", ScientificVerificationCodec.toJson(it)) }
             put("images", JSONArray(n.imagePaths))
             put("uncertain", JSONArray().apply { n.uncertainRanges.forEach { r -> put(JSONObject().put("start", r.start).put("end", r.end)) } })
