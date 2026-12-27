@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OcrDraftHistoryTest {
+    @Test fun wrappedWordDoesNotCauseFalseOmission() {
+        val old = "Рассмотрение свойств химических со-\nединений в водной среде.\nNaCl → Na+ + Cl-"
+        val updated = "Рассмотрение свойств химических соединений в водной среде.\nNaCl → Na+ + Cl-"
+        assertTrue(OcrCoverageComparison.warnings(old,updated).isEmpty())
+        assertTrue(OcrCoverageComparison.warnings(old,updated.substringBeforeLast("\n")).any { it.contains("формулы") })
+    }
+
     @Test fun missingEquationIsNotMaskedByHeading() {
         val old = "Опыт 2. Свойства комплексов\n2[Co(H2O)6]Cl2 ⇄ Co[CoCl4] + 12H2O"
         val warnings = OcrCoverageComparison.warnings(old, "Опыт 2. Свойства комплексов")

@@ -2040,7 +2040,7 @@ private fun StatisticsScreen(repository: AppRepository, onRefresh: () -> Unit, o
             onDismissRequest = { details = null },
             title = { Text("OpenAI") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Расчётный остаток", fontWeight = FontWeight.SemiBold)
                     Text(
                         String.format(Locale.US, "$%.8f", repository.estimatedOpenAiBalanceUsd),
@@ -2061,6 +2061,8 @@ private fun StatisticsScreen(repository: AppRepository, onRefresh: () -> Unit, o
                         fontSize = 12.sp,
                         color = Color(0xFF6D6678)
                     )
+                    Text("Последняя учтённая операция OCR", fontWeight = FontWeight.SemiBold)
+                    OcrCostDetails(repository.lastRecordedOcrUsage())
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { balanceText = String.format(Locale.US, "%.8f", repository.estimatedOpenAiBalanceUsd); showBalanceDialog = true },
@@ -2365,7 +2367,7 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
                         val started = System.nanoTime()
                         val result = runCatching {
                             withContext(Dispatchers.IO) {
-                                AiBackendClient(repository.backendUrl).analyze(current, lesson) { stage ->
+                                AiBackendClient(repository.backendUrl).analyze(current, lesson, repository.scienceWebCheckEnabled) { stage ->
                                     scope.launch {
                                         info = stage
                                         if (stage.startsWith("OpenAI")) repository.setStatus(noteId, NoteStatus.PROCESSING)
@@ -2424,7 +2426,7 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
                         val started = System.nanoTime()
                         val result = runCatching {
                             withContext(Dispatchers.IO) {
-                                AiBackendClient(repository.backendUrl).analyze(current, lesson) { stage -> scope.launch { info = stage } }
+                                AiBackendClient(repository.backendUrl).analyze(current, lesson, repository.scienceWebCheckEnabled) { stage -> scope.launch { info = stage } }
                             }
                         }
                         repository.recordCloudRequest((System.nanoTime() - started) / 1_000_000_000.0)
@@ -2539,7 +2541,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
             val started = System.nanoTime()
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    AiBackendClient(url).analyze(expected, lesson) { stage ->
+                    AiBackendClient(url).analyze(expected, lesson, repository.scienceWebCheckEnabled) { stage ->
                         scope.launch { message = stage }
                     }
                 }
@@ -2651,12 +2653,16 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         if (diagnostics == null) {
                             Text("Подробности последнего анализа отсутствуют. Появятся после следующего распознавания.", fontSize = 11.sp)
                         } else {
+                            Text("Версия backend: ${diagnostics.backendVersion.ifBlank { "не записана" }}", fontSize = 11.sp)
+                            OcrCostDetails(diagnostics.usage ?: repository.recordedOcrUsage(diagnostics.operationId), diagnostics.usageStages)
+                            diagnostics.editsApplied?.let { Text("Исправлений принято: $it · отклонено: ${diagnostics.editsSkipped ?: 0}", fontSize = 11.sp) }
                             Text("Модель: ${diagnostics.model.ifBlank { "не сообщена" }} · ${diagnostics.seconds} с", fontSize = 11.sp)
                             Text("Визуальная перепроверка: ${diagnostics.reviewLabel()}", fontSize = 11.sp)
                             diagnostics.pageReviewLabels().forEach { Text(it, fontSize = 11.sp) }
                             when (diagnostics.strategy) {
                                 "visual_retry" -> Text("Стратегия: повторное чтение неполного текста", fontSize = 11.sp)
                                 "second_pass" -> Text("Стратегия: второе визуальное чтение", fontSize = 11.sp)
+                                "fragment_review" -> Text("Стратегия: локальные исправления", fontSize = 11.sp)
                             }
                             Text("Научная проверка: ${diagnostics.scienceLabel()}", fontSize = 11.sp)
                             diagnostics.sameAsPrevious?.let { same ->
@@ -2732,6 +2738,9 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                             Text(warning, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                         }
                         version.diagnostics?.let {
+                            Text("Версия backend: ${it.backendVersion.ifBlank { "не записана" }}", fontSize = 11.sp)
+                            OcrCostDetails(it.usage ?: repository.recordedOcrUsage(it.operationId), it.usageStages)
+                            it.editsApplied?.let { count -> Text("Исправлений принято: $count · отклонено: ${it.editsSkipped ?: 0}", fontSize = 11.sp) }
                             Text("Модель: ${it.model} · ${it.seconds} с", fontSize = 11.sp)
                             Text("Визуальная перепроверка: ${it.reviewLabel()}", fontSize = 11.sp)
                             it.pageReviewLabels().forEach { label -> Text(label, fontSize = 11.sp) }
@@ -3487,12 +3496,15 @@ subgroupMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorSch
                             Text("Подключение", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                         }
                         var activeBackendUrl by remember { mutableStateOf(repository.backendUrl) }
+                        var directUrl by remember { mutableStateOf(repository.directBackendUrl) }
+                        var scienceEnabled by remember { mutableStateOf(repository.scienceWebCheckEnabled) }
                         Text("Backend: ${activeBackendUrl}", fontSize = 12.sp, color = Color(0xFF6E667B))
                         if (ownerTestMode) {
                             Text("Адрес подключения", fontWeight = FontWeight.Medium, fontSize = 13.sp)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 BackendRoute.entries.forEach { route ->
-                                    val selected = activeBackendUrl == route.url
+                                    val routeUrl = if (route == BackendRoute.DIRECT) directUrl else route.url
+                                    val selected = routeUrl.isNotBlank() && activeBackendUrl == routeUrl
                                     if (selected) {
                                         Button(onClick = {}, modifier = Modifier.weight(1f), enabled = !testing) {
                                             Text(route.label, fontSize = 12.sp)
@@ -3500,24 +3512,34 @@ subgroupMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorSch
                                     } else {
                                         OutlinedButton(
                                             onClick = {
-                                                repository.setBackendUrl(route.url)
+                                                repository.setBackendUrl(routeUrl)
                                                 activeBackendUrl = repository.backendUrl
                                                 backendCheckSucceeded = false
                                                 message = null
                                                 onRefresh()
                                             },
                                             modifier = Modifier.weight(1f),
-                                            enabled = !testing
+                                            enabled = !testing && routeUrl.isNotBlank()
                                         ) { Text(route.label, fontSize = 12.sp) }
                                     }
                                 }
                             }
-                            if (activeBackendUrl == BackendRoute.DIRECT.url) {
-                                Text("Прямой адрес закреплён за текущей сборкой backend. После следующего обновления сервера верни основной адрес.",
+                            if (directUrl.isBlank() || activeBackendUrl != BackendRoute.PRIMARY.url) {
+                                Text("Чтобы обновить прямой адрес, проверь Основной после развёртывания сервера (при необходимости с VPN). Старый backend не получит платный OCR.",
                                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
 
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Научная проверка в интернете", fontSize = 13.sp)
+                                Text("Дополнительные платные запросы. Обычная визуальная проверка остаётся включённой на сервере.", fontSize = 11.sp)
+                            }
+                            Switch(checked = scienceEnabled, onCheckedChange = {
+                                scienceEnabled = it
+                                repository.setScienceWebCheck(it)
+                            })
+                        }
                         val backendDeviceKeyId = remember {
                             ru.studynotes.sfu.security.DeviceSigningKey.keyId()
                         }
@@ -3576,11 +3598,16 @@ subgroupMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorSch
                                         message = "Сеть или адрес изменились во время проверки. Повтори проверку."
                                     } else {
                                         result.onSuccess { health ->
-                                            backendCheckSucceeded = true
+                                            backendCheckSucceeded = health.supportsPaidOcr()
+                                            if (url == BackendRoute.PRIMARY.url && health.supportsPaidOcr() && health.deploymentUrl.isNotBlank()) {
+                                                repository.setDirectBackendUrl(health.deploymentUrl)
+                                                directUrl = repository.directBackendUrl
+                                            }
                                             checkedAt = android.os.SystemClock.elapsedRealtime()
                                             val time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
                                             message = "Ответ сервера получен в $time. Backend: ${health.version}" +
-                                                if (health.model.isNotBlank()) " · ${health.model}" else ""
+                                                (if (health.model.isNotBlank()) " · ${health.model}" else "") +
+                                                (if (!health.supportsPaidOcr()) "\nВерсия устарела. Распознавание заблокировано." else "")
                                         }.onFailure { error ->
                                             message = when (error) {
                                                 is java.net.SocketTimeoutException -> "Нет ответа от сервера: истекло время ожидания."
@@ -3732,6 +3759,20 @@ private fun buildSubjectExport(repository: AppRepository, subject: String): Stri
         }
         appendLine("---")
         appendLine("При разборе опирайся прежде всего на эти конспекты. Если заметишь возможную ошибку или пробел, отдели это от того, что прямо записано в источнике.")
+    }
+}
+
+@Composable
+private fun OcrCostDetails(usage: OcrRecordedUsage?, stages: List<OcrUsageStage> = emptyList()) {
+    if (usage == null) {
+        Text("Стоимость распознавания: нет сохранённых данных", fontSize = 11.sp)
+        return
+    }
+    Text("Стоимость распознавания: ${formatUsd8(usage.costUsd)} (расчёт)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+    Text("Токены: вход ${formatTokenCount(usage.inputTokens)} · кэш ${formatTokenCount(usage.cachedInputTokens)} · выход ${formatTokenCount(usage.outputTokens)}", fontSize = 11.sp)
+    usage.webSearchCalls?.let { Text("Веб-поиск: $it", fontSize = 11.sp) }
+    stages.forEach { stage ->
+        Text("${stage.label()}: ${formatUsd8(stage.usage.costUsd)} · ${formatTokenCount(stage.usage.inputTokens)} / ${formatTokenCount(stage.usage.outputTokens)} токенов", fontSize = 11.sp)
     }
 }
 

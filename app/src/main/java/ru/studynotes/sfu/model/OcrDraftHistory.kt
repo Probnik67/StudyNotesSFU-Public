@@ -160,10 +160,27 @@ object OcrCoverageComparison {
             b[changed.first()].length >= a[changed.first()].length * .55
     }
 
+    private fun logicalLines(text: String): List<String> {
+        val lines = mutableListOf<String>()
+        val tail = Regex("[А-Яа-яЁё]-$")
+        val head = Regex("^[а-яё]")
+        text.lineSequence().forEach { raw ->
+            val line = raw.trim()
+            val prev = lines.lastOrNull()
+            if (line.isBlank()) return@forEach
+            if (prev != null && tail.containsMatchIn(prev) && head.containsMatchIn(line) &&
+                !equation.containsMatchIn(prev) && !equation.containsMatchIn(line) &&
+                prev.none { it.isDigit() } && line.none { it.isDigit() }) {
+                lines[lines.lastIndex] = prev.dropLast(1) + line
+            } else lines.add(line)
+        }
+        return lines
+    }
+
     fun warnings(previous: String, candidate: String): List<String> {
         if (previous.isBlank() || previous == candidate) return emptyList()
-        val oldLines = previous.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
-        val newLines = candidate.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+        val oldLines = logicalLines(previous)
+        val newLines = logicalLines(candidate)
         val windows = buildSet {
             for (i in newLines.indices) for (n in 1..3)
                 if (i+n <= newLines.size) add(newLines.subList(i,i+n).joinToString(" "))

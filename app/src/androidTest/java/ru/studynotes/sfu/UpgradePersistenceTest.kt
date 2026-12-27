@@ -29,6 +29,8 @@ class UpgradePersistenceTest {
         assertEquals("legacy lesson note", repo.lessonNotes["legacy-1"])
         assertEquals(123L, repo.localOpenAiInputTokens)
         assertEquals(0.125, repo.localOpenAiCostUsd, 0.000001)
+        assertEquals(OcrRecordedUsage(123,12,45,0.125), repo.recordedOcrUsage("legacy-op"))
+        assertFalse(repo.scienceWebCheckEnabled)
         assertEquals(1L, repo.hobbyEstimatedInvocations)
         assertEquals(1, repo.scheduleForSubgroup(1).size)
         assertEquals(1, repo.scheduleForSubgroup(2).size)
@@ -86,9 +88,15 @@ class UpgradePersistenceTest {
         val cost = saved.localOpenAiCostUsd
         val notes = saved.notes.toList()
         val homeworks = saved.homeworks.toList()
-        saved.setBackendUrl(BackendRoute.DIRECT.url)
+        val directUrl = "https://study-notes-sfu-backend-testbuild-study-notes-sfu.vercel.app"
+        saved.setDirectBackendUrl(directUrl)
+        saved.setBackendUrl(directUrl)
+        saved.setScienceWebCheck(true)
         val direct = AppRepository(ctx)
-        assertEquals(BackendRoute.DIRECT.url, direct.backendUrl)
+        assertEquals(directUrl, direct.backendUrl)
+        assertEquals(directUrl, direct.directBackendUrl)
+        assertTrue(direct.scienceWebCheckEnabled)
+        direct.setScienceWebCheck(false)
         assertEquals(tokens, direct.localOpenAiInputTokens)
         assertEquals(cost, direct.localOpenAiCostUsd, 0.000001)
         assertEquals(notes, direct.notes)
@@ -98,6 +106,12 @@ class UpgradePersistenceTest {
         assertEquals(BackendRoute.PRIMARY.url, primary.backendUrl)
         assertEquals(notes, primary.notes)
         assertEquals(cost, primary.localOpenAiCostUsd, 0.000001)
+
+        // A lower financial checkpoint must not allow charging the same usage again.
+        primary.recordOpenAiOperationUsage("legacy-op", 100,10,40,0.1)
+        primary.recordOpenAiOperationUsage("legacy-op", 123,12,45,0.125)
+        assertEquals(cost, primary.localOpenAiCostUsd, 0.000001)
+        assertEquals(tokens, primary.localOpenAiInputTokens)
 
         // Test a manual archived draft with its original photo, without network.
         val sample = primary.createManualNote("Test draft", today)

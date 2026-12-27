@@ -13,11 +13,16 @@ data class OcrDiagnostics(
     val sameAsPrevious: Boolean?,
     val seconds: Int,
     val strategy: String = "",
-    val pageReviewStatuses: List<String> = emptyList()
+    val pageReviewStatuses: List<String> = emptyList(),
+    val backendVersion: String = "",
+    val usage: OcrRecordedUsage? = null,
+    val usageStages: List<OcrUsageStage> = emptyList(),
+    val editsApplied: Int? = null,
+    val editsSkipped: Int? = null
 ) {
     fun reviewLabel(): String = when (visualReview) {
         "reviewed" -> "Выполнена"
-        "review_partial" -> "Частично — часть страниц сохранена из первого чтения"
+        "review_partial" -> "Частично — часть исходного текста сохранена"
         "review_failed" -> "Ошибка — оставлен первый результат"
         "review_loss" -> "Возможная потеря текста — оставлен первый результат"
         "review_rejected" -> "Результат отклонён — оставлен первый результат"
@@ -30,6 +35,7 @@ data class OcrDiagnostics(
     fun pageReviewLabels(): List<String> = pageReviewStatuses.mapIndexed { i, status ->
         val label = when (status) {
             "reviewed" -> "перепроверена"
+            "review_partial" -> "часть исправлений принята"
             "review_loss" -> "первое чтение: возможная потеря текста"
             "review_rejected" -> "первое чтение: проверка не прошла"
             "review_incomplete" -> "первое чтение: неполный ответ"
@@ -53,6 +59,13 @@ data class OcrDiagnostics(
         .put("backendUrl", backendUrl).put("model", model)
         .put("visualReview", visualReview).put("scienceReview", scienceReview)
         .put("sameAsPrevious", sameAsPrevious ?: JSONObject.NULL).put("seconds", seconds).apply {
+            if (backendVersion.isNotBlank()) put("backendVersion", backendVersion)
+            usage?.let { put("usage", it.toJson()) }
+            if (usageStages.isNotEmpty()) put("usageBreakdown", JSONArray().apply {
+                usageStages.forEach { put(it.usage.toJson().put("stage", it.stage)) }
+            })
+            editsApplied?.let { put("editsApplied", it) }
+            editsSkipped?.let { put("editsSkipped", it) }
             if (strategy.isNotBlank()) put("strategy", strategy)
             if (pageReviewStatuses.isNotEmpty()) put("pageReviewStatuses", JSONArray(pageReviewStatuses))
         }
@@ -60,7 +73,7 @@ data class OcrDiagnostics(
     companion object {
         fun readPageStatuses(array: JSONArray?): List<String> {
             if (array == null || array.length() !in 1..3) return emptyList()
-            val allowed = setOf("reviewed", "review_loss", "review_rejected", "review_incomplete", "review_failed")
+            val allowed = setOf("reviewed", "review_partial", "review_loss", "review_rejected", "review_incomplete", "review_failed")
             return List(array.length()) { i -> array.optString(i).takeIf { it in allowed } ?: "unknown" }
         }
 
@@ -70,13 +83,21 @@ data class OcrDiagnostics(
                 o.optString("model"), o.optString("visualReview"), o.optString("scienceReview"),
                 if (o.isNull("sameAsPrevious") || !o.has("sameAsPrevious")) null else o.optBoolean("sameAsPrevious"),
                 o.optInt("seconds", 0).coerceAtLeast(0), o.optString("strategy"),
-                readPageStatuses(o.optJSONArray("pageReviewStatuses")))
+                readPageStatuses(o.optJSONArray("pageReviewStatuses")), o.optString("backendVersion"),
+                OcrRecordedUsage.fromJson(o.optJSONObject("usage")), OcrUsageStage.read(o.optJSONArray("usageBreakdown")),
+                o.optInt("editsApplied",-1).takeIf { it >= 0 }, o.optInt("editsSkipped",-1).takeIf { it >= 0 })
         }
     }
 }
 
 /** A green status requires the actual expected API schema, not just HTTP 200. */
-data class BackendHealth(val version: String, val model: String, val mode: String) {
+data class BackendHealth(val version: String, val model: String, val mode: String,
+    val ocrApiVersion: Int = 0, val deploymentUrl: String = "") {
+    fun supportsPaidOcr(): Boolean {
+        val match = Regex("^([0-9]+)\\.([0-9]+)\\.([0-9]+)(?:-|$)").find(version) ?: return false
+        val parts = match.groupValues.drop(1).map { it.toIntOrNull() ?: return false }
+        return ocrApiVersion >= 2 && (parts[0] > 0 || parts[1] > 8 || parts[1] == 8 && parts[2] >= 72)
+    }
     companion object {
         fun parse(body: String): BackendHealth {
             val root = runCatching { JSONObject(body) }.getOrElse { error("Сервер вернул не JSON /health") }
@@ -84,7 +105,47 @@ data class BackendHealth(val version: String, val model: String, val mode: Strin
             val version = root.opt("backend_version") as? String
             require(!version.isNullOrBlank()) { "Ответ не содержит версию backend" }
             return BackendHealth(version, root.optString("ocrModel").ifBlank { root.optString("model") },
-                root.optString("ocrMode"))
+                root.optString("ocrMode"), root.optInt("ocrApiVersion"),
+                root.optString("deploymentUrl").takeIf(::isProjectDeploymentUrl).orEmpty())
         }
+    }
+}
+
+fun isProjectDeploymentUrl(url: String): Boolean =
+    Regex("https://study-notes-sfu-backend-[a-z0-9-]+-study-notes-sfu\\.vercel\\.app").matches(url)
+
+data class OcrRecordedUsage(val inputTokens: Long, val cachedInputTokens: Long,
+    val outputTokens: Long, val costUsd: Double, val webSearchCalls: Int? = null) {
+    fun toJson(): JSONObject = JSONObject().put("inputTokens", inputTokens)
+        .put("cachedInputTokens",cachedInputTokens).put("outputTokens",outputTokens).put("costUsd",costUsd)
+        .apply { webSearchCalls?.let { put("webSearchCalls",it) } }
+    companion object {
+        fun fromJson(o: JSONObject?): OcrRecordedUsage? {
+            if (o == null || !o.has("costUsd")) return null
+            val cost = o.optDouble("costUsd", Double.NaN)
+            val input = o.optLong("inputTokens",-1)
+            val cached = o.optLong("cachedInputTokens",-1)
+            val output = o.optLong("outputTokens",-1)
+            if (!cost.isFinite() || cost < 0 || input < 0 || cached < 0 || cached > input || output < 0) return null
+            return OcrRecordedUsage(input,cached,output,cost,o.optInt("webSearchCalls",-1).takeIf { it >= 0 })
+        }
+    }
+}
+data class OcrUsageStage(val stage: String, val usage: OcrRecordedUsage) {
+    fun label() = when(stage) {
+        "first_read" -> "Первое чтение"
+        "full_retry" -> "Повторное чтение"
+        "visual_review" -> "Визуальная перепроверка"
+        "fragment_review" -> "Проверка фрагментов"
+        "web_lookup" -> "Научный поиск"
+        "scientific_reread" -> "Научная перепроверка"
+        else -> "Анализ"
+    }
+    companion object {
+        fun read(a: JSONArray?): List<OcrUsageStage> = if (a == null) emptyList() else
+            (0 until minOf(a.length(),8)).mapNotNull { i ->
+                val o = a.optJSONObject(i) ?: return@mapNotNull null
+                OcrRecordedUsage.fromJson(o)?.let { OcrUsageStage(o.optString("stage"),it) }
+            }
     }
 }

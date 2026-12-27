@@ -11,6 +11,22 @@ class OcrDiagnosticsTest {
         assertEquals("contextual", health.mode)
     }
 
+    @Test fun paidOcrRequiresNewProtocolAndVersion() {
+        assertFalse(BackendHealth("0.8.65-ocr-test","gpt-5.2","contextual",2).supportsPaidOcr())
+        assertFalse(BackendHealth("0.8.72","gpt-5.2","contextual").supportsPaidOcr())
+        assertTrue(BackendHealth("0.8.72-ocr-budget-test","gpt-5.2","contextual",2).supportsPaidOcr())
+        assertFalse(isProjectDeploymentUrl("https://example.test"))
+        assertTrue(isProjectDeploymentUrl("https://study-notes-sfu-backend-abc-study-notes-sfu.vercel.app"))
+    }
+
+    @Test fun costsAndActualVersionArePersisted() {
+        val usage = OcrRecordedUsage(100,20,30,0.012,0)
+        val d = OcrDiagnostics("op","https://example.test","gpt-5.2","review_partial","",false,32,
+            "fragment_review",listOf("review_partial"),"0.8.72-ocr-budget-test",usage,
+            listOf(OcrUsageStage("first_read",usage)),1,2)
+        assertEquals(d,OcrDiagnostics.fromJson(d.toJson()))
+    }
+
     @Test fun bogusHealthIsNeverSuccess() {
         for (body in listOf("", "<html>OK</html>", "{}", """{"ok":false,"backend_version":"1"}""",
                 """{"ok":"true","backend_version":"1"}""", """{"ok":true}""", """{"ok":true,"backend_version":123}""")) {

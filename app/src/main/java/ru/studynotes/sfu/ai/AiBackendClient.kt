@@ -95,8 +95,13 @@ class AiBackendClient(private val baseUrl: String) {
         } finally { conn.disconnect() }
     }
 
-    fun analyze(note: Note, lesson: Lesson?, onProgress: (String) -> Unit = {}): DraftResult {
+    fun analyze(note: Note, lesson: Lesson?, scienceWebCheck: Boolean = false, onProgress: (String) -> Unit = {}): DraftResult {
         val started = System.nanoTime()
+        onProgress("Проверка версии сервера…")
+        val health = health()
+        require(health.supportsPaidOcr()) {
+            "Backend ${health.version} устарел для распознавания. Нужен 0.8.72 или новее. Фото не отправлены."
+        }
         val prepared = note.imagePaths.mapIndexed { index, path ->
             onProgress("Подготовка фотографии ${index + 1}/${note.imagePaths.size}…")
             PreparedImage(index, optimizeForUpload(File(path)))
@@ -105,7 +110,7 @@ class AiBackendClient(private val baseUrl: String) {
         val operationId = UUID.randomUUID().toString()
         onProgress("Отправка на сервер…")
         val root = try {
-            postMultipartAnalyze(note, lesson, prepared, operationId) {
+            postMultipartAnalyze(note, lesson, prepared, operationId, scienceWebCheck) {
                 onProgress("OpenAI анализирует конспект…")
             }
         } catch (e: BillableAnalyzeException) {
@@ -185,7 +190,12 @@ class AiBackendClient(private val baseUrl: String) {
                 sameAsPrevious = note.draftText.takeIf { it.isNotBlank() }?.let { it == text },
                 seconds = ((System.nanoTime() - started) / 1_000_000_000L).toInt().coerceAtLeast(0),
                 strategy = root.optString("ocrReviewStrategy"),
-                pageReviewStatuses = OcrDiagnostics.readPageStatuses(root.optJSONArray("ocrReviewPages"))
+                pageReviewStatuses = OcrDiagnostics.readPageStatuses(root.optJSONArray("ocrReviewPages")),
+                backendVersion = root.optString("backendVersion"),
+                usage = OcrRecordedUsage.fromJson(root.optJSONObject("usage")),
+                usageStages = OcrUsageStage.read(root.optJSONArray("usageBreakdown")),
+                editsApplied = root.optInt("ocrReviewEditsApplied",-1).takeIf { it >= 0 },
+                editsSkipped = root.optInt("ocrReviewEditsSkipped",-1).takeIf { it >= 0 }
             )
         )
     }
@@ -233,6 +243,7 @@ class AiBackendClient(private val baseUrl: String) {
         lesson: Lesson?,
         images: List<PreparedImage>,
         operationId: String,
+        scienceWebCheck: Boolean,
         onUploadComplete: () -> Unit
     ): JSONObject {
         val fields = listOf(
@@ -241,7 +252,8 @@ class AiBackendClient(private val baseUrl: String) {
             "date" to note.date.toString(),
             "lessonType" to (lesson?.kind ?: ""),
             "teacher" to (lesson?.teacher ?: ""),
-            "operationId" to operationId
+            "operationId" to operationId,
+            "scienceWebCheck" to scienceWebCheck.toString()
         )
 
         val contentSha256 = BackendRequestSigner.analyzeContentSha256(
@@ -250,7 +262,8 @@ class AiBackendClient(private val baseUrl: String) {
         )
 
         val boundary = "StudyNotesSFU-${UUID.randomUUID()}"
-        val conn = open("POST", "/notes/analyze", contentSha256).apply {
+        val conn = open("POST", "/notes/analyze-v2", contentSha256).apply {
+            instanceFollowRedirects = false
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             doOutput = true
             setChunkedStreamingMode(64 * 1024)
@@ -271,6 +284,7 @@ class AiBackendClient(private val baseUrl: String) {
                 field("lessonType", lesson?.kind ?: "")
                 field("teacher", lesson?.teacher ?: "")
                 field("operationId", operationId)
+                field("scienceWebCheck", scienceWebCheck.toString())
 
                 images.sortedBy { it.pageIndex }.forEach { img ->
                     out.writeBytes("--$boundary\r\n")

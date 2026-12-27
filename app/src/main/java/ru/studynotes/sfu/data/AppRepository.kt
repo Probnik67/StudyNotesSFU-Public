@@ -54,6 +54,18 @@ class AppRepository(private val context: Context) {
         private set
     var backendUrl: String = "https://study-notes-sfu-backend.vercel.app"
         private set
+    var directBackendUrl: String = ""
+        private set
+    var scienceWebCheckEnabled: Boolean = false
+        private set
+    fun setScienceWebCheck(enabled: Boolean) { scienceWebCheckEnabled = enabled; save() }
+    fun setDirectBackendUrl(url: String) {
+        if (isProjectDeploymentUrl(url)) { directBackendUrl = url; save() }
+    }
+    fun recordedOcrUsage(id: String): OcrRecordedUsage? =
+        openAiOperationUsage[id]?.let { OcrRecordedUsage(it.inputTokens,it.cachedInputTokens,it.outputTokens,it.costUsd) }
+    fun lastRecordedOcrUsage(): OcrRecordedUsage? = openAiOperationUsage.keys.lastOrNull()?.let(::recordedOcrUsage)
+
     var updateChannel: String = "stable"
         private set
 
@@ -157,7 +169,11 @@ class AppRepository(private val context: Context) {
         localOpenAiCachedInputTokens += (current.cachedInputTokens - previous.cachedInputTokens).coerceAtLeast(0)
         localOpenAiOutputTokens += (current.outputTokens - previous.outputTokens).coerceAtLeast(0)
         localOpenAiCostUsd += (current.costUsd - previous.costUsd).coerceAtLeast(0.0)
-        openAiOperationUsage[operationId] = current
+        if (current.inputTokens > 0 || current.outputTokens > 0 || current.costUsd > 0 || operationId in openAiOperationUsage) {
+            openAiOperationUsage[operationId] = OpenAiOperationUsage(
+                maxOf(current.inputTokens, previous.inputTokens), maxOf(current.cachedInputTokens, previous.cachedInputTokens),
+                maxOf(current.outputTokens, previous.outputTokens), maxOf(current.costUsd, previous.costUsd))
+        }
         // Bound persistent dedup history without affecting accounting totals.
         if (openAiOperationUsage.size > 1000) {
             openAiOperationUsage.entries.take(openAiOperationUsage.size - 1000).map { it.key }.forEach { openAiOperationUsage.remove(it) }
@@ -932,6 +948,8 @@ class AppRepository(private val context: Context) {
         root.put("currentWeek", currentWeek.name)
         root.put("lastScheduleSync", lastScheduleSync?.toString())
         root.put("backendUrl", backendUrl)
+        root.put("directBackendUrl", directBackendUrl)
+        root.put("ocrScienceWebCheck", scienceWebCheckEnabled)
         root.put("updateChannel", updateChannel)
         root.put("selectedSubgroup", selectedSubgroup)
         pruneHobbyEvents()
@@ -1053,6 +1071,8 @@ class AppRepository(private val context: Context) {
             currentWeek = WeekKind.valueOf(root.optString("currentWeek", WeekKind.UNKNOWN.name))
             root.optString("lastScheduleSync").takeIf { it.isNotBlank() && it != "null" }?.let { lastScheduleSync = LocalDateTime.parse(it) }
             backendUrl = root.optString("backendUrl", "https://study-notes-sfu-backend.vercel.app").ifBlank { "https://study-notes-sfu-backend.vercel.app" }
+            directBackendUrl = root.optString("directBackendUrl").takeIf(::isProjectDeploymentUrl).orEmpty()
+            scienceWebCheckEnabled = root.optBoolean("ocrScienceWebCheck",false)
             updateChannel = root.optString("updateChannel", "stable").let { if (it.equals("test", ignoreCase = true)) "test" else "stable" }
             selectedSubgroup = root.optInt("selectedSubgroup", 1).takeIf { it == 1 || it == 2 } ?: 1
             hobbyRequestEvents = mutableListOf<Pair<LocalDateTime, Double>>().apply {
