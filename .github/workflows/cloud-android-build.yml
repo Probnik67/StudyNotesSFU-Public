@@ -14,6 +14,7 @@ on:
       - feature/ocr-budget-v0872
       - feature/chatgpt-plan-v0873
       - feature/chatgpt-auth-v0874
+      - feature/chatgpt-foreground-v0875
   pull_request:
     branches:
       - main

@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import ru.studynotes.sfu.ai.plan.*
 import ru.studynotes.sfu.model.Note
@@ -32,9 +33,16 @@ internal fun ChatGptPlanSettings() {
     var models by remember { mutableStateOf(emptyList<PlanProtocol.Model>()) }
     var busy by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf("") }
+    var finishGate by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
     var confirmingTest by remember { mutableStateOf(false) }
     var confirmingLogout by remember { mutableStateOf<PlanAccount?>(null) }
     val active = accounts.firstOrNull { it.active }
+
+    suspend fun waitForFinish() {
+        val gate = CompletableDeferred<Unit>()
+        finishGate = gate
+        try { gate.await() } finally { finishGate = null }
+    }
 
     fun run(action: suspend () -> Unit) {
         if (busy) return
@@ -69,10 +77,16 @@ internal fun ChatGptPlanSettings() {
             OutlinedButton(onClick = {
                 run { info = client.testNetwork { info = it } }
             }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Проверить сеть OpenAI") }
+            finishGate?.let { gate ->
+                Button(onClick = { gate.complete(Unit) }, enabled = !gate.isCompleted,
+                    modifier = Modifier.fillMaxWidth()) { Text("Завершить вход") }
+                Text("Код уже получен. Нажми эту кнопку, чтобы обменять его на токен при открытом приложении.", fontSize = 12.sp)
+            }
             Button(onClick = {
                 run {
                     info = "Заверши вход в браузере OpenAI и вернись в приложение."
-                    accounts = client.signIn(context, active?.clientId, consentAgain = active != null) { info = it }
+                    accounts = client.signIn(context, active?.clientId, consentAgain = active != null,
+                        awaitReturn = { waitForFinish() }) { info = it }
                     models = emptyList()
                     info = if (accounts.any { it.active && it.enabled }) "Разрешение получено. Загрузи доступные модели."
                     else "Вход выполнен, но разрешение на использование подписки не выдано."
@@ -84,7 +98,7 @@ internal fun ChatGptPlanSettings() {
                 TextButton(onClick = {
                     run {
                         info = "Заверши вход в браузере OpenAI и вернись в приложение."
-                        accounts = client.signIn(context) { info = it }
+                        accounts = client.signIn(context, awaitReturn = { waitForFinish() }) { info = it }
                         models = emptyList()
                         info = "Аккаунт добавлен. Проверь разрешение и выбери модель."
                     }

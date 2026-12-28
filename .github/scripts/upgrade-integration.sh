@@ -6,7 +6,7 @@ trap 'adb logcat -d > upgrade-output/logcat.txt || true' EXIT
 adb shell svc wifi disable
 adb shell svc data disable
 adb install "$LEGACY_APK"
-adb shell dumpsys package "$PKG" | grep 'versionName=0.8.73'
+adb shell dumpsys package "$PKG" | grep 'versionName=0.8.74'
 adb shell am force-stop "$PKG"
 DIR=$(adb shell run-as "$PKG" pwd | tr -d '\r')
 export PHOTO="$DIR/files/upgrade-photo.png"
@@ -33,7 +33,7 @@ adb shell run-as "$PKG" mkdir -p files
 adb shell -T run-as "$PKG" sh -c "'cat > files/state.json'" < upgrade-output/legacy-fixture.json
 adb shell -T run-as "$PKG" sh -c "'cat > files/upgrade-photo.png'" < upgrade-output/photo.png
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell dumpsys package "$PKG" | grep 'versionName=0.8.74'
+adb shell dumpsys package "$PKG" | grep 'versionName=0.8.75'
 adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w -r -e class ru.studynotes.sfu.UpgradePersistenceTest "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee upgrade-output/instrumentation.txt
 grep -F 'OK (1 test)' upgrade-output/instrumentation.txt
