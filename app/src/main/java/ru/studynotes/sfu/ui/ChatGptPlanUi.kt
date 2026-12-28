@@ -17,6 +17,14 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import ru.studynotes.sfu.ai.plan.*
 import ru.studynotes.sfu.model.Note
+import ru.studynotes.sfu.model.PlanOcrDetails
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.style.TextDecoration
 
 private fun planError(e: Exception): String = when (e) {
     is PlanException -> e.message ?: "OpenAI отклонил запрос."
@@ -64,7 +72,8 @@ internal fun ChatGptPlanSettings() {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("ChatGPT · тестовый режим", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Text("Использует разрешённый лимит твоего аккаунта ChatGPT (включая дополнительные кредиты, если они доступны и разрешены). Запросы идут напрямую в OpenAI, не в Vercel. Платный API не включается автоматически.", fontSize = 12.sp)
+            Text("Использует разрешённый лимит ChatGPT. Запросы идут напрямую в OpenAI. Платный API не включается автоматически. Чтобы запретить дополнительные кредиты, отключи их использование приложениями в «Управление лимитом ChatGPT».", fontSize = 12.sp)
+            Text("Проверка сети бесплатна и не проверяет остаток лимита. VPN нужен только если OpenAI недоступен через текущую сеть.", fontSize = 12.sp)
             accounts.forEach { account ->
                 OutlinedButton(onClick = {
                     run { client.selectAccount(account.clientId); models = emptyList() }
@@ -117,6 +126,9 @@ internal fun ChatGptPlanSettings() {
                         Text((if (active.model == model.slug) "✓ " else "") + model.displayName, fontSize = 12.sp)
                     }
                 }
+                OutlinedButton(onClick = {
+                    run { info = client.checkAccess() }
+                }, enabled = !busy && active.model.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Проверить авторизацию и модель") }
                 OutlinedButton(onClick = { confirmingTest = true }, enabled = !busy && active.model.isNotBlank(),
                     modifier = Modifier.fillMaxWidth()) { Text("Проверить ответ ChatGPT") }
             }
@@ -162,6 +174,9 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
     val scope = rememberCoroutineScope()
     var account by remember { mutableStateOf<PlanAccount?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var checking by remember { mutableStateOf(false) }
+    var review by remember { mutableStateOf(true) }
+    var science by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf("") }
     LaunchedEffect(client) {
@@ -171,7 +186,7 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
         finally { loading = false }
     }
     AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = { if (!busy && !checking) onDismiss() },
         title = { Text("Распознать через ChatGPT") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -183,8 +198,30 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
                     Text("Страниц: ${note.imagePaths.size}. Фото отправятся напрямую в OpenAI, по одной странице за запрос. Используется лимит ChatGPT, не баланс API.")
                     if (note.draftText.isNotBlank()) Text("Новый результат сохранится отдельно в версиях черновика для сверки.")
                     Text("Оригиналы и текущий текст сохранятся. Нечитаемые места отмечаются как [неразборчиво].")
+                    OutlinedButton(onClick = {
+                        checking = true
+                        scope.launch {
+                            try {
+                                val network = client.testNetwork { info = it }
+                                info = network
+                                if (network.contains("Сеть OpenAI доступна.")) {
+                                    info = network + "\n" + client.checkAccess()
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { info += "\n" + planError(e) }
+                            finally { checking = false }
+                        }
+                    }, enabled = !busy && !checking, modifier = Modifier.fillMaxWidth()) { Text("Проверить сеть OpenAI") }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = review, onCheckedChange = { review = it }, enabled = !busy && !checking)
+                        Text("Повторно прочитать отмеченные места (до 2 страниц, 1 запрос на страницу)", fontSize = 12.sp)
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = science, onCheckedChange = { science = it }, enabled = !busy && !checking)
+                        Text("Научная проверка в интернете (1 дополнительный запрос; только текст, отдельный отчёт)", fontSize = 12.sp)
+                    }
                 }
-                if (busy || loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (busy || checking || loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (info.isNotBlank()) Text(info, fontSize = 12.sp)
             }
         },
@@ -193,16 +230,62 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
                 busy = true
                 scope.launch {
                     try {
-                        val result = client.recognize(note) { info = it }
+                        val result = client.recognize(note, review, science) { info = it }
                         onResult(result)
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { info = planError(e) + " Текущий черновик не изменён." }
                     finally { busy = false }
                 }
-            }, enabled = !loading && !busy && account?.enabled == true && !account?.model.isNullOrBlank()) {
+            }, enabled = !loading && !busy && !checking && account?.enabled == true && !account?.model.isNullOrBlank()) {
                 Text("Распознать")
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Отмена") } }
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy && !checking) { Text("Отмена") } }
     )
+}
+
+
+/** Metadata belongs to a particular machine draft; the science report never edits that draft. */
+@Composable
+internal fun PlanOcrDetailsPanel(details: PlanOcrDetails) {
+    val context = LocalContext.current
+    val linkColor = MaterialTheme.colorScheme.primary
+    Text("Запросов модели: ${details.requests}", fontSize = 12.sp)
+    if (details.reportedRequests > 0) {
+        Text("Токены: вход ${details.inputTokens} · выход ${details.outputTokens}" +
+            if (details.reportedRequests < details.requests) " (частичные данные)" else "", fontSize = 12.sp)
+    } else Text("Данные о токенах не получены.", fontSize = 12.sp)
+    Text("Процент лимита смотри в настройках использования ChatGPT; токены не равны процентам.", fontSize = 11.sp)
+    Text("Повторно прочитано: ${details.recheckedPages} стр. · уточнено отметок: ${details.resolvedMarkers} · осталось: ${details.remainingMarkers}", fontSize = 12.sp)
+    when (details.reviewStatus) {
+        "failed" -> Text("Дополнительная перепроверка прервана; первое чтение сохранено.", fontSize = 12.sp)
+        "bounded" -> Text("Перепроверка ограничена двумя страницами за один запуск.", fontSize = 12.sp)
+        "disabled" -> Text("Повторное чтение отключено.", fontSize = 12.sp)
+    }
+    when (details.scienceStatus) {
+        "sources" -> {
+            Text("Научные замечания к машинному результату (не исправления в конспекте)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text(buildAnnotatedString {
+                append(details.scienceText)
+                append("\n\nИсточники:")
+                details.sources.forEachIndexed { index, source ->
+                    append("\n")
+                    withLink(LinkAnnotation.Url(source.url, TextLinkStyles(style = SpanStyle(
+                        color = linkColor, textDecoration = TextDecoration.Underline)))) {
+                        append("${index + 1}. ${source.title}")
+                    }
+                }
+            }, fontSize = 12.sp)
+        }
+        "not_requested" -> Text("Научная проверка отключена.", fontSize = 12.sp)
+        "unsupported" -> Text("Веб-поиск не разрешён для текущей модели или аккаунта.", fontSize = 12.sp)
+        "limit" -> Text("Лимит ChatGPT исчерпан; научная проверка остановлена.", fontSize = 12.sp)
+        "no_sources" -> Text("Нет подтверждённого веб-поиска со ссылками; научный отчёт не сохранён.", fontSize = 12.sp)
+        "too_long" -> Text("Научная проверка пропущена: больше 12 000 знаков.", fontSize = 12.sp)
+        "skipped" -> Text("Научная проверка пропущена после сбоя повторного чтения.", fontSize = 12.sp)
+        else -> Text("Научная проверка не завершена. Первое чтение сохранено.", fontSize = 12.sp)
+    }
+    TextButton(onClick = {
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PlanProtocol.USAGE))) }
+    }) { Text("Управление лимитом ChatGPT") }
 }

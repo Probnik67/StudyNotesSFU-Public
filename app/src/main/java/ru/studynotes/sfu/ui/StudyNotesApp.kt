@@ -2229,7 +2229,7 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
     planExpected?.let { expected ->
         PlanNoteDialog(expected, onDismiss = { planExpected = null }) { result ->
             val outcome = repository.acceptPlanDraftIfUnchanged(expected, result.text, result.ranges, result.links,
-                result.model, ((System.nanoTime() - planStarted) / 1_000_000_000L).toInt())
+                result.model, ((System.nanoTime() - planStarted) / 1_000_000_000L).toInt(), result.details)
             planExpected = null
             refreshNote()
             info = when (outcome) {
@@ -2653,7 +2653,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
     planExpected?.let { expected ->
         PlanNoteDialog(expected, onDismiss = { planExpected = null }) { result ->
             val outcome = repository.acceptPlanDraftIfUnchanged(expected, result.text, result.ranges, result.links,
-                result.model, ((System.nanoTime() - planStarted) / 1_000_000_000L).toInt())
+                result.model, ((System.nanoTime() - planStarted) / 1_000_000_000L).toInt(), result.details)
             planExpected = null
             when (outcome) {
                 OcrReplacementOutcome.APPLIED -> { reloadDraft(); message = "Черновик готов · лимит ChatGPT." }
@@ -2707,6 +2707,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         } else if (note.ocrMode == "chatgpt_plan") {
                             Text("Модель: ${diagnostics.model} · ${diagnostics.seconds} с", fontSize = 11.sp)
                             Text("Источник: прямой запрос OpenAI. Отдельная стоимость API не начислялась; расходуется лимит ChatGPT.", fontSize = 11.sp)
+                            diagnostics.planDetails?.let { PlanOcrDetailsPanel(it) }
                         } else {
                             Text("Версия backend: ${diagnostics.backendVersion.ifBlank { "не записана" }}", fontSize = 11.sp)
                             OcrCostDetails(diagnostics.usage ?: repository.recordedOcrUsage(diagnostics.operationId), diagnostics.usageStages)
@@ -2795,6 +2796,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         version.diagnostics?.let {
                             if (version.ocrMode == "chatgpt_plan") {
                                 Text("ChatGPT · ${it.model} · ${it.seconds} с · лимит аккаунта", fontSize = 11.sp)
+                                it.planDetails?.let { details -> PlanOcrDetailsPanel(details) }
                             } else {
                             Text("Версия backend: ${it.backendVersion.ifBlank { "не записана" }}", fontSize = 11.sp)
                             OcrCostDetails(it.usage ?: repository.recordedOcrUsage(it.operationId), it.usageStages)
@@ -3913,3 +3915,4 @@ private fun homeworkDeadlineLabel(h: Homework): String = when {
     h.bindingMode == HomeworkBindingMode.NEXT_LESSON && h.targetLessonId == null -> "Ожидает расписания"
     else -> h.dueDate?.let { "Срок: ${it.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))}" } ?: "Без срока"
 }
+

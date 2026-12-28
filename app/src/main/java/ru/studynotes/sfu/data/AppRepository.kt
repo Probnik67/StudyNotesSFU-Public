@@ -875,7 +875,7 @@ class AppRepository(private val context: Context) {
 
     /** Plan OCR is experimental: never silently replace an existing draft. */
     fun acceptPlanDraftIfUnchanged(expected: Note, text: String, uncertain: List<UncertainRange>,
-                                   pageLinks: List<PageLink>, model: String, seconds: Int): OcrReplacementOutcome {
+                                   pageLinks: List<PageLink>, model: String, seconds: Int, planDetails: PlanOcrDetails? = null): OcrReplacementOutcome {
         val current = noteById(expected.id) ?: return OcrReplacementOutcome.REJECTED
         if (updateChannel != "test" || current != expected || text.isBlank() ||
             current.finalText.isNotBlank() || current.status !in listOf(NoteStatus.LOCAL, NoteStatus.DRAFT_READY, NoteStatus.WAITING_CONNECTION))
@@ -888,7 +888,8 @@ class AppRepository(private val context: Context) {
             scienceReview = "",
             sameAsPrevious = current.draftText.takeIf { it.isNotBlank() }?.let { it == text },
             seconds = seconds,
-            strategy = "chatgpt_plan"
+            strategy = "chatgpt_plan",
+            planDetails = planDetails
         )
         if (current.draftText.isBlank()) {
             updateDraft(current.id, text, uncertain, pageLinks, emptyList(), "chatgpt_plan", null, diagnostics)
@@ -1345,3 +1346,4 @@ class AppRepository(private val context: Context) {
         }
     }
 }
+

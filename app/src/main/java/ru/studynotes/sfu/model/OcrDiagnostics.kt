@@ -18,7 +18,8 @@ data class OcrDiagnostics(
     val usage: OcrRecordedUsage? = null,
     val usageStages: List<OcrUsageStage> = emptyList(),
     val editsApplied: Int? = null,
-    val editsSkipped: Int? = null
+    val editsSkipped: Int? = null,
+    val planDetails: PlanOcrDetails? = null
 ) {
     fun reviewLabel(): String = when (visualReview) {
         "reviewed" -> "Выполнена"
@@ -66,6 +67,7 @@ data class OcrDiagnostics(
             })
             editsApplied?.let { put("editsApplied", it) }
             editsSkipped?.let { put("editsSkipped", it) }
+            planDetails?.let { put("planDetails", it.toJson()) }
             if (strategy.isNotBlank()) put("strategy", strategy)
             if (pageReviewStatuses.isNotEmpty()) put("pageReviewStatuses", JSONArray(pageReviewStatuses))
         }
@@ -85,7 +87,8 @@ data class OcrDiagnostics(
                 o.optInt("seconds", 0).coerceAtLeast(0), o.optString("strategy"),
                 readPageStatuses(o.optJSONArray("pageReviewStatuses")), o.optString("backendVersion"),
                 OcrRecordedUsage.fromJson(o.optJSONObject("usage")), OcrUsageStage.read(o.optJSONArray("usageBreakdown")),
-                o.optInt("editsApplied",-1).takeIf { it >= 0 }, o.optInt("editsSkipped",-1).takeIf { it >= 0 })
+                o.optInt("editsApplied",-1).takeIf { it >= 0 }, o.optInt("editsSkipped",-1).takeIf { it >= 0 },
+                PlanOcrDetails.fromJson(o.optJSONObject("planDetails")))
         }
     }
 }
@@ -147,5 +150,51 @@ data class OcrUsageStage(val stage: String, val usage: OcrRecordedUsage) {
                 val o = a.optJSONObject(i) ?: return@mapNotNull null
                 OcrRecordedUsage.fromJson(o)?.let { OcrUsageStage(o.optString("stage"),it) }
             }
+    }
+}
+
+
+/** Subscription usage is deliberately separate from paid-API accounting. */
+data class PlanSource(val title: String, val url: String) {
+    companion object {
+        fun parse(title: String, url: String): PlanSource? {
+            val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+            if (uri.scheme != "https" || uri.host.isNullOrBlank() || uri.userInfo != null || url.length > 2000) return null
+            return PlanSource(title.take(200).ifBlank { uri.host }, url)
+        }
+    }
+}
+
+data class PlanOcrDetails(
+    val requests: Int = 0, val reportedRequests: Int = 0,
+    val inputTokens: Long = 0, val outputTokens: Long = 0,
+    val recheckedPages: Int = 0, val resolvedMarkers: Int = 0,
+    val remainingMarkers: Int = 0, val reviewStatus: String = "",
+    val scienceStatus: String = "not_requested", val scienceText: String = "",
+    val sources: List<PlanSource> = emptyList()
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("requests", requests).put("reportedRequests", reportedRequests)
+        .put("inputTokens", inputTokens).put("outputTokens", outputTokens)
+        .put("recheckedPages", recheckedPages).put("resolvedMarkers", resolvedMarkers)
+        .put("remainingMarkers", remainingMarkers).put("reviewStatus", reviewStatus)
+        .put("scienceStatus", scienceStatus).put("scienceText", scienceText)
+        .put("sources", JSONArray().apply {
+            sources.forEach { put(JSONObject().put("title", it.title).put("url", it.url)) }
+        })
+    companion object {
+        fun fromJson(o: JSONObject?): PlanOcrDetails? {
+            if (o == null) return null
+            val requests = o.optInt("requests").coerceAtLeast(0)
+            val a = o.optJSONArray("sources") ?: JSONArray()
+            return PlanOcrDetails(requests, o.optInt("reportedRequests").coerceIn(0, requests),
+                o.optLong("inputTokens").coerceAtLeast(0), o.optLong("outputTokens").coerceAtLeast(0),
+                o.optInt("recheckedPages").coerceAtLeast(0), o.optInt("resolvedMarkers").coerceAtLeast(0),
+                o.optInt("remainingMarkers").coerceAtLeast(0), o.optString("reviewStatus").take(150),
+                o.optString("scienceStatus"), o.optString("scienceText").take(20_000),
+                (0 until minOf(a.length(), 30)).mapNotNull { i ->
+                    a.optJSONObject(i)?.let { PlanSource.parse(it.optString("title"), it.optString("url")) }
+                }.distinctBy { it.url })
+        }
     }
 }

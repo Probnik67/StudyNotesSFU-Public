@@ -50,6 +50,39 @@ class PlanProtocolTest {
         assertEquals("input_image",content.getJSONObject(1).getString("type"))
         assertEquals("high",content.getJSONObject(1).getString("detail"))
     }
+    @Test fun webSearchOnlyWhenRequested() {
+        assertFalse(PlanProtocol.request("m", "text").has("tools"))
+        val r = PlanProtocol.request("m", "text", webSearch = true)
+        assertEquals("web_search", r.getJSONArray("tools").getJSONObject(0).getString("type"))
+        assertFalse(r.getBoolean("store"))
+        assertEquals(1, r.getJSONArray("input").getJSONObject(0).getJSONArray("content").length())
+    }
+
+    @Test fun reviewOnlyReplacesUnclearMarkers() {
+        val page = "Cu(OH)₂ + [неразборчиво] → комплекс\nК.ч. — [неразборчиво]"
+        val targets = PlanProtocol.targets(page)
+        assertEquals(2, targets.size)
+        val (result, count) = PlanProtocol.applyReview(page, targets, """{"replacements":[{"id":2,"text":"4"},{"id":1,"text":"NH₃"}]}""")
+        assertEquals(2, count)
+        assertEquals("Cu(OH)₂ + NH₃ → комплекс\nК.ч. — 4", result)
+        assertEquals(page to 0, PlanProtocol.applyReview(page, targets, """{"replacements":[{"id":3,"text":"bad"}]}"""))
+        assertEquals(page to 0, PlanProtocol.applyReview(page, targets, """{"replacements":[{"id":1,"text":"A"},{"id":1,"text":"B"}]}"""))
+        assertEquals(page to 0, PlanProtocol.applyReview(page, targets, "Полностью новый текст"))
+    }
+
+    @Test fun detailedResponseUsesActualSearchAndUsage() {
+        val delta = """data: {"type":"response.output_text.delta","delta":"Проверено"}""" + "\n\n"
+        val done = """data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":123,"output_tokens":45},"output":[{"type":"web_search_call","status":"completed"},{"type":"message","content":[{"type":"output_text","annotations":[{"type":"url_citation","url":"https://example.org/article","title":"Article"},{"type":"url_citation","url":"javascript:alert(1)","title":"bad"}]}]}]}}""" + "\n\n"
+        val response = PlanProtocol.readDetailedResponse((delta + done).reader().buffered())
+        assertEquals("Проверено", response.text)
+        assertEquals(123L, response.inputTokens)
+        assertEquals(45L, response.outputTokens)
+        assertTrue(response.searched)
+        assertEquals(listOf("https://example.org/article"), response.sources.map { it.url })
+        val noSearch = PlanProtocol.readDetailedResponse((delta + """data: {"type":"response.completed","response":{"status":"completed"}}""" + "\n\n").reader().buffered())
+        assertFalse(noSearch.searched)
+        assertNull(noSearch.inputTokens)
+    }
     @Test fun onlyVisibleModels() {
         val models=PlanProtocol.models(JSONObject("""{"models":[{"slug":"good","display_name":"Good","visibility":"list"},{"slug":"hidden","display_name":"Hidden","visibility":"hidden"}]}"""))
         assertEquals(listOf(PlanProtocol.Model("good","Good")),models)
@@ -85,3 +118,4 @@ class PlanProtocolTest {
         assertTrue(runCatching{PlanProtocol.verifyIdToken(content+"."+b64(sig),jwks,"oaiapp_test","n",1500)}.isFailure)
     }
 }
+

@@ -2,6 +2,7 @@ package ru.studynotes.sfu.ai.plan
 
 import org.json.JSONArray
 import org.json.JSONObject
+import ru.studynotes.sfu.model.PlanSource
 import java.io.BufferedReader
 import java.math.BigInteger
 import java.net.URI
@@ -109,12 +110,14 @@ internal object PlanProtocol {
         }.distinctBy { it.slug }
     }
 
-    fun request(model: String, text: String, imageDataUrl: String? = null): JSONObject {
+    fun request(model: String, text: String, imageDataUrl: String? = null, webSearch: Boolean = false): JSONObject {
         val content = JSONArray().put(JSONObject().put("type", "input_text").put("text", text))
         if (imageDataUrl != null) content.put(JSONObject().put("type", "input_image").put("image_url", imageDataUrl).put("detail", "high"))
         return JSONObject().put("model", model)
             .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
-            .put("store", false).put("stream", true)
+            .put("store", false).put("stream", true).apply {
+                if (webSearch) put("tools", JSONArray().put(JSONObject().put("type", "web_search")))
+            }
     }
 
     /** Safe diagnostic categories. Never show raw exception messages, URLs, headers or credentials. */
@@ -159,10 +162,70 @@ internal object PlanProtocol {
             safeCode(requestId).let { if (it.isBlank()) "" else "Request ID: $it" }).filter { it.isNotBlank() }.joinToString(" · "), code)
     }
 
+    data class Response(val text: String, val inputTokens: Long? = null, val outputTokens: Long? = null,
+                        val searched: Boolean = false, val sources: List<PlanSource> = emptyList())
+
+    private fun responseMetadata(text: String, response: JSONObject?): Response {
+        val usage = response?.optJSONObject("usage")
+        val sources = mutableListOf<PlanSource>()
+        var searched = false
+        val items = response?.optJSONArray("output") ?: JSONArray()
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            if (item.optString("type") == "web_search_call" && item.optString("status") == "completed") searched = true
+            val parts = item.optJSONArray("content") ?: continue
+            for (j in 0 until parts.length()) {
+                val annotations = parts.optJSONObject(j)?.optJSONArray("annotations") ?: continue
+                for (k in 0 until annotations.length()) {
+                    val a = annotations.optJSONObject(k) ?: continue
+                    if (a.optString("type") == "url_citation")
+                        PlanSource.parse(a.optString("title"), a.optString("url"))?.let { sources.add(it) }
+                }
+            }
+        }
+        return Response(text, usage?.optLong("input_tokens", -1)?.takeIf { it >= 0 },
+            usage?.optLong("output_tokens", -1)?.takeIf { it >= 0 }, searched,
+            sources.distinctBy { it.url }.take(30))
+    }
+
+    /** Only explicit unreadable markers are eligible for replacement. */
+    val unreadable = Regex("""\[неразборчиво[^\]\n]*\]""", RegexOption.IGNORE_CASE)
+    data class Target(val id: Int, val range: IntRange, val context: String)
+    fun targets(page: String): List<Target> = unreadable.findAll(page).take(8).mapIndexed { i, match ->
+        Target(i + 1, match.range, page.substring((match.range.first - 90).coerceAtLeast(0),
+            (match.range.last + 91).coerceAtMost(page.length)))
+    }.toList()
+
+    fun applyReview(page: String, targets: List<Target>, answer: String): Pair<String, Int> {
+        val entries = runCatching { JSONObject(answer).getJSONArray("replacements") }.getOrNull()
+            ?: return page to 0
+        if (entries.length() > targets.size) return page to 0
+        val replacements = mutableMapOf<Int, String>()
+        val seen = mutableSetOf<Int>()
+        for (i in 0 until entries.length()) {
+            val entry = entries.optJSONObject(i) ?: return page to 0
+            val id = entry.optInt("id", -1)
+            if (!seen.add(id) || targets.none { it.id == id }) return page to 0
+            val value = entry.opt("text") as? String ?: return page to 0
+            if (value.isNotBlank() && value.length <= 80 && value.none { it.isISOControl() } &&
+                !value.contains("[") && !value.contains("]")) replacements[id] = value.trim()
+        }
+        var result = page
+        for (target in targets.asReversed()) {
+            val value = replacements[target.id] ?: continue
+            result = result.replaceRange(target.range, value)
+        }
+        return result to replacements.size
+    }
+
     /** Consume SSE until the documented successful terminal event; never accept partial output. */
-    fun readResponse(reader: BufferedReader, requestId: String = "", checkActive: () -> Unit = {}): String {
+    fun readResponse(reader: BufferedReader, requestId: String = "", checkActive: () -> Unit = {}): String =
+        readDetailedResponse(reader, requestId, checkActive).text
+
+    fun readDetailedResponse(reader: BufferedReader, requestId: String = "", checkActive: () -> Unit = {}): Response {
         val output = StringBuilder()
         val data = StringBuilder()
+        var terminal: JSONObject? = null
         fun handle(): Boolean {
             if (data.isEmpty()) return false
             val event = data.toString(); data.setLength(0)
@@ -177,6 +240,7 @@ internal object PlanProtocol {
                     val response = obj.optJSONObject("response")
                     if (response != null && response.has("status") && response.optString("status") != "completed")
                         throw PlanException("Ответ не завершен.")
+                    terminal = response
                     return true
                 }
                 "response.failed", "response.incomplete", "error" ->
@@ -189,16 +253,17 @@ internal object PlanProtocol {
             checkActive()
             val line = reader.readLine() ?: break
             if (line.isBlank()) {
-                if (handle()) return output.toString().trim().takeIf { it.isNotBlank() } ?: throw PlanException("Пустой ответ модели.")
+                if (handle()) return responseMetadata(output.toString().trim().takeIf { it.isNotBlank() } ?: throw PlanException("Пустой ответ модели."), terminal)
             } else if (line.startsWith("data:")) {
                 if (data.isNotEmpty()) data.append('\n')
                 data.append(line.removePrefix("data:").removePrefix(" "))
                 require(data.length <= 1_000_000) { "Слишком большой фрагмент ответа." }
             }
         }
-        if (handle() && output.isNotBlank()) return output.toString().trim()
+        if (handle() && output.isNotBlank()) return responseMetadata(output.toString().trim(), terminal)
         throw PlanException("Соединение прервано до response.completed. Черновик не изменен.")
     }
 }
 
 internal class PlanException(message: String, val code: String = "") : Exception(message)
+

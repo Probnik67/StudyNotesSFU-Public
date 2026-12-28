@@ -62,4 +62,16 @@ class OcrDiagnosticsTest {
             assertNotEquals("Выполнена", d.reviewLabel())
         }
     }
+
+    @Test fun planDetailsRoundTripDoesNotCreatePaidApiUsage() {
+        val details = PlanOcrDetails(requests=3, reportedRequests=2, inputTokens=100, outputTokens=50,
+            recheckedPages=1, resolvedMarkers=2, remainingMarkers=1, scienceStatus="sources",
+            scienceText="Report", sources=listOf(PlanSource("Source", "https://example.org")))
+        val diagnostics = OcrDiagnostics("op", "https://api.openai.com/v1", "m", "", "", null, 2, planDetails=details)
+        val restored = OcrDiagnostics.fromJson(diagnostics.toJson())!!
+        assertEquals(details, restored.planDetails)
+        assertNull(restored.usage)
+        assertNull(OcrDiagnostics.fromJson(diagnostics.toJson().apply { remove("planDetails") })!!.planDetails)
+    }
 }
+
