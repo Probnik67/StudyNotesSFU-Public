@@ -117,10 +117,29 @@ internal object PlanProtocol {
             .put("store", false).put("stream", true)
     }
 
+    /** Safe diagnostic categories. Never show raw exception messages, URLs, headers or credentials. */
+    fun networkFailure(error: java.io.IOException): String {
+        val chain = generateSequence<Throwable>(error) { it.cause }.take(8).toList()
+        return when {
+            chain.any { it is javax.net.ssl.SSLPeerUnverifiedException || it is java.security.cert.CertificateException } ->
+                "TLS: сертификат сервера не прошёл проверку"
+            chain.any { it is javax.net.ssl.SSLHandshakeException } -> "TLS: не удалось установить защищённое соединение"
+            chain.any { it is javax.net.ssl.SSLException } -> "TLS: ошибка защищённого соединения"
+            chain.any { it is java.net.UnknownHostException } -> "DNS: имя сервера не разрешается"
+            chain.any { it is java.net.SocketTimeoutException } -> "TIMEOUT: сервер не ответил вовремя"
+            chain.any { it is java.net.NoRouteToHostException } -> "NETWORK: отсутствует маршрут к серверу"
+            chain.any { it is java.net.ConnectException } -> "CONNECT: не удалось соединиться с сервером"
+            chain.any { it is java.io.EOFException } -> "EOF: соединение прервано"
+            chain.any { it is java.net.ProtocolException } -> "HTTP: ошибка протокола"
+            chain.any { it is java.net.SocketException } -> "SOCKET: сетевое соединение прервано"
+            else -> "IO: не удалось получить ответ сервера"
+        }
+    }
+
     private fun safeCode(s: String) = s.takeIf { it.matches(Regex("[A-Za-z0-9_.-]{1,120}")) }.orEmpty()
     fun apiError(status: Int?, body: JSONObject?, requestId: String = ""): PlanException {
         val nested = body?.optJSONObject("error")
-        val code = safeCode(nested?.optString("code").orEmpty().ifBlank { body?.optString("error").orEmpty() })
+        val code = safeCode(nested?.optString("code").orEmpty().ifBlank { body?.optString("code").orEmpty() }.ifBlank { body?.optString("error").orEmpty() })
         val message = when (code) {
             "subscription_sharing_usage_limit_exceeded" -> "Достигнут лимит ChatGPT. Проверь «Управление лимитом». "
             "subscription_sharing_user_not_eligible" -> "Использование подписки недоступно для этой учетной записи."

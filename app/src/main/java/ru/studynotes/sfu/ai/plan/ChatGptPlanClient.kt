@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -85,7 +87,53 @@ internal class ChatGptPlanClient(context: Context) {
         record.put("model", slug); store.write(root)
     }
 
-    suspend fun signIn(context: Context, existingId: String? = null, consentAgain: Boolean = false): List<PlanAccount> = io {
+    /** Unauthenticated connectivity checks, without transmitting a note or consuming inference quota. */
+    suspend fun testNetwork(onProgress: (String) -> Unit = {}): String = io {
+        val lines = mutableListOf<String>()
+        val vpn = runCatching {
+            val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            if (caps == null) "неизвестно" else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) "да" else "не обнаружен"
+        }.getOrDefault("неизвестно")
+        lines.add("VPN на активном маршруте Android: $vpn")
+        val endpoints = listOf(
+            "auth.openai.com · discovery" to DISCOVERY,
+            "auth.openai.com · ключи (JWKS)" to JWKS,
+            "api.openai.com · модели (без входа)" to (PlanProtocol.RESOURCE + "/models")
+        )
+        for ((label, url) in endpoints) {
+            currentCoroutineContext().ensureActive()
+            withContext(Dispatchers.Main) { onProgress(lines.joinToString("\n") + "\nПроверяю $label…") }
+            val result = try {
+                val c = connection(url, "GET")
+                try {
+                    c.connectTimeout = 12_000
+                    c.readTimeout = 12_000
+                    val status = c.responseCode
+                    when {
+                        status == 200 -> "HTTP 200 · ответ получен"
+                        status == 401 && url.endsWith("/models") -> "HTTP 401 · сервер доступен, требуется вход (ожидаемо)"
+                        else -> "HTTP $status · ответ получен, запрос не принят или перенаправлен"
+                    }
+                } finally { c.disconnect() }
+            } catch (e: java.io.IOException) { PlanProtocol.networkFailure(e) }
+            lines.add("$label: $result")
+        }
+        lines.add("Запросы без авторизации; фото, токены и запросы распознавания не отправлялись.")
+        lines.joinToString("\n")
+    }
+
+    private suspend fun <T> authStep(label: String, onStage: (String) -> Unit, action: () -> T): T {
+        withContext(Dispatchers.Main) { onStage(label) }
+        return try { action() }
+        catch (e: java.io.IOException) { throw PlanException("$label — ${PlanProtocol.networkFailure(e)}.") }
+        catch (e: PlanException) { throw PlanException("$label — ${e.message}", e.code) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { throw PlanException("$label — ответ не прошёл проверку. Сеанс не сохранён.") }
+    }
+
+    suspend fun signIn(context: Context, existingId: String? = null, consentAgain: Boolean = false,
+                       onStage: (String) -> Unit = {}): List<PlanAccount> = io {
         val root = store.read()
         val previous = existingId?.let { find(root, it) ?: throw PlanException("Регистрация не найдена.") }
         val host = root.getString("host")
@@ -112,6 +160,7 @@ internal class ChatGptPlanClient(context: Context) {
             }
             val authorization = "${PlanProtocol.ISSUER}/api/accounts/authorize?" + PlanProtocol.form(params)
             withContext(Dispatchers.Main) {
+                onStage("Шаг 1/5: ожидаю разрешение в браузере.")
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authorization)).addCategory(Intent.CATEGORY_BROWSABLE))
             }
             val end = System.nanoTime() + 600_000_000_000L
@@ -136,20 +185,27 @@ internal class ChatGptPlanClient(context: Context) {
                 }
             }
             val cb = callback ?: throw PlanException("Вход не завершен за 10 минут. Попробуй снова.")
-            val tokens = postForm(TOKEN, mapOf("grant_type" to "authorization_code", "client_id" to cb.clientId,
-                "code" to cb.code, "code_verifier" to verifier, "redirect_uri" to redirect, "resource" to PlanProtocol.RESOURCE))
-            val identity = PlanProtocol.verifyIdToken(tokens.getString("id_token"), jsonGet(JWKS), cb.clientId, nonce, now())
+            val tokens = authStep("Шаг 2/5: код получен, обмен на токен (auth.openai.com)", onStage) {
+                postForm(TOKEN, mapOf("grant_type" to "authorization_code", "client_id" to cb.clientId,
+                    "code" to cb.code, "code_verifier" to verifier, "redirect_uri" to redirect, "resource" to PlanProtocol.RESOURCE))
+            }
+            val keys = authStep("Шаг 3/5: получение ключей подписи (auth.openai.com)", onStage) { jsonGet(JWKS) }
+            val identity = authStep("Шаг 4/5: проверка подписи, аккаунта и срока токена", onStage) {
+                PlanProtocol.verifyIdToken(tokens.getString("id_token"), keys, cb.clientId, nonce, now())
+            }
             if (previous != null && previous.optString("subject") != identity.subject)
                 throw PlanException("Учетная запись изменилась. Выбери «Добавить аккаунт».")
             val old = find(root, cb.clientId)
             if (old != null && old.optString("subject") != identity.subject)
                 throw PlanException("Нельзя перезаписать другую учетную запись.")
-            val record = old ?: JSONObject().put("client_id",cb.clientId).also { records(root).put(it) }
-            record.put("subject", identity.subject).put("email", identity.email).put("id_token", tokens.getString("id_token"))
-            applyTokens(record, tokens)
-            root.put("active", cb.clientId)
-            store.write(root)
-            accountList(root)
+            authStep("Шаг 5/5: сохранение подтверждённого сеанса", onStage) {
+                val record = old ?: JSONObject().put("client_id",cb.clientId).also { records(root).put(it) }
+                record.put("subject", identity.subject).put("email", identity.email).put("id_token", tokens.getString("id_token"))
+                applyTokens(record, tokens)
+                root.put("active", cb.clientId)
+                store.write(root)
+                accountList(root)
+            }
         }
     }
 
@@ -165,7 +221,7 @@ internal class ChatGptPlanClient(context: Context) {
     }
 
     private fun reply(socket: Socket, ok: Boolean) {
-        val text = if (ok) "Авторизация получена. Вернись в StudyNotesSFU для проверки учетной записи." else "Ожидается корректный ответ OpenAI. Вернись в приложение."
+        val text = if (ok) "Код из браузера получен. Вход ещё не завершён: вернись в StudyNotesSFU и дождись проверки учетной записи." else "Ожидается корректный ответ OpenAI. Вернись в приложение."
         val body = "<!doctype html><meta charset=utf-8><title>StudyNotesSFU</title><p>$text</p>".toByteArray()
         val headers = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.size}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
         socket.getOutputStream().apply { write(headers.toByteArray()); write(body); flush() }
@@ -331,7 +387,10 @@ internal class ChatGptPlanClient(context: Context) {
         val c=connection(url,"POST")
         return try {
             c.doOutput=true; c.setRequestProperty("Content-Type","application/x-www-form-urlencoded")
-            c.outputStream.use{it.write(PlanProtocol.form(fields).toByteArray())}
+            val payload = PlanProtocol.form(fields).toByteArray(Charsets.UTF_8)
+            // Authorization codes and rotating refresh tokens must not be replayed automatically.
+            c.setFixedLengthStreamingMode(payload.size)
+            c.outputStream.use { it.write(payload) }
             readJson(c)
         } finally{c.disconnect()}
     }

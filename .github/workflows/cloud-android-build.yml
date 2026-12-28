@@ -13,6 +13,7 @@ on:
       - feature/ocr-reading-v0871
       - feature/ocr-budget-v0872
       - feature/chatgpt-plan-v0873
+      - feature/chatgpt-auth-v0874
   pull_request:
     branches:
       - main

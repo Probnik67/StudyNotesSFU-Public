@@ -10,6 +10,20 @@ import java.security.interfaces.RSAPublicKey
 import java.util.Base64
 
 class PlanProtocolTest {
+    @Test fun networkDiagnosticDoesNotRevealExceptionMessages() {
+        val secret = "sensitive-access-token-example"
+        val dns = PlanProtocol.networkFailure(java.net.UnknownHostException(secret))
+        assertTrue(dns.startsWith("DNS:"))
+        assertFalse(dns.contains(secret))
+        val tls = PlanProtocol.networkFailure(javax.net.ssl.SSLHandshakeException(secret))
+        assertTrue(tls.startsWith("TLS:"))
+        assertFalse(tls.contains(secret))
+        assertTrue(PlanProtocol.networkFailure(java.net.SocketTimeoutException(secret)).startsWith("TIMEOUT:"))
+        val wrapped = java.io.IOException(secret, java.net.ConnectException(secret))
+        assertTrue(PlanProtocol.networkFailure(wrapped).startsWith("CONNECT:"))
+        assertFalse(PlanProtocol.networkFailure(wrapped).contains(secret))
+    }
+
     @Test fun pkceAndScopes() {
         assertEquals("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
             PlanProtocol.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"))

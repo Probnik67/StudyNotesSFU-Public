@@ -19,7 +19,7 @@ import ru.studynotes.sfu.model.Note
 
 private fun planError(e: Exception): String = when (e) {
     is PlanException -> e.message ?: "OpenAI отклонил запрос."
-    is java.io.IOException -> "Ответ OpenAI не получен. Проверь интернет, VPN и доступность сервиса."
+    is java.io.IOException -> PlanProtocol.networkFailure(e) + ". Проверь соединение в настройках ChatGPT."
     else -> "Не удалось проверить сеанс или формат ответа OpenAI. Попробуй заново войти."
 }
 
@@ -66,10 +66,13 @@ internal fun ChatGptPlanSettings() {
                         fontSize = 12.sp)
                 }
             }
+            OutlinedButton(onClick = {
+                run { info = client.testNetwork { info = it } }
+            }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Проверить сеть OpenAI") }
             Button(onClick = {
                 run {
                     info = "Заверши вход в браузере OpenAI и вернись в приложение."
-                    accounts = client.signIn(context, active?.clientId, consentAgain = active != null)
+                    accounts = client.signIn(context, active?.clientId, consentAgain = active != null) { info = it }
                     models = emptyList()
                     info = if (accounts.any { it.active && it.enabled }) "Разрешение получено. Загрузи доступные модели."
                     else "Вход выполнен, но разрешение на использование подписки не выдано."
@@ -81,7 +84,7 @@ internal fun ChatGptPlanSettings() {
                 TextButton(onClick = {
                     run {
                         info = "Заверши вход в браузере OpenAI и вернись в приложение."
-                        accounts = client.signIn(context)
+                        accounts = client.signIn(context) { info = it }
                         models = emptyList()
                         info = "Аккаунт добавлен. Проверь разрешение и выбери модель."
                     }
