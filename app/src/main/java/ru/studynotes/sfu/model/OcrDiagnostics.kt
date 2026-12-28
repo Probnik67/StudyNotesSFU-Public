@@ -56,6 +56,37 @@ data class OcrDiagnostics(
         else -> "Сервер не сообщил"
     }
 
+    /** Local diagnostic export; excludes account credentials, device IDs, paths and full note text. */
+    fun copySummary(appVersion: String, ocrMode: String, warnings: List<String> = emptyList()): String = buildString {
+        appendLine("StudyNotesSFU $appVersion — диагностика распознавания")
+        appendLine("Режим: ${if (ocrMode == "chatgpt_plan") "ChatGPT (лимит аккаунта)" else ocrMode.ifBlank { "не указан" }}")
+        appendLine("Модель: ${model.ifBlank { "не указана" }} · $seconds с")
+        if (backendVersion.isNotBlank()) appendLine("Backend: $backendVersion")
+        warnings.forEach { appendLine("Предупреждение: $it") }
+        val plan = planDetails
+        if (plan != null) {
+            appendLine("Запросов модели: ${plan.requests}")
+            if (plan.reportedRequests > 0) appendLine("Токены: вход ${plan.inputTokens} · выход ${plan.outputTokens} (данные ${plan.reportedRequests}/${plan.requests} запросов)")
+            else appendLine("Данные о токенах не получены.")
+            appendLine("Сверка: ${if (plan.fullReview) "полная" else "отмеченные места"} · ${plan.recheckedPages} стр. · статус: ${plan.reviewStatus}")
+            appendLine("Заменено фрагментов: ${plan.textEdits}; уточнено отметок: ${plan.resolvedMarkers}; осталось: ${plan.remainingMarkers}; сомнительных мест: ${plan.unresolved}")
+            appendLine("Научная проверка: ${plan.scienceStatus} · подсказки для ${plan.scienceUsedPages} стр.")
+            appendLine("Веб-вызовы: ${plan.searchCalls?.toString() ?: "не сообщено"} · ссылки: ${plan.citationCount?.toString() ?: "не сообщено"}")
+            if (plan.scienceError.isNotBlank()) appendLine("Ошибка научной проверки: ${plan.scienceError}")
+            plan.reviewWarnings.forEach { appendLine(it) }
+            plan.changes.forEach { appendLine("Стр. ${it.page}, строка ${it.line}: «${it.old}» → «${it.newText}»") }
+            appendLine("Токены не равны процентам лимита.")
+        } else {
+            appendLine("Визуальная проверка: ${reviewLabel()}")
+            pageReviewLabels().forEach { appendLine(it) }
+            appendLine("Научная проверка: ${scienceLabel()}")
+            editsApplied?.let { appendLine("Исправлений принято: $it; отклонено: ${editsSkipped ?: 0}") }
+            usage?.let { appendLine("Вход: ${it.inputTokens} · кэш: ${it.cachedInputTokens} · выход: ${it.outputTokens} · стоимость API: ${it.costUsd} USD") }
+            usageStages.forEach { appendLine("${it.label()}: ${it.usage.inputTokens}/${it.usage.outputTokens} токенов; ${it.usage.costUsd} USD") }
+            if (strategy.isNotBlank()) appendLine("Стратегия: $strategy")
+        }
+    }.trimEnd()
+
     fun toJson(): JSONObject = JSONObject().put("operationId", operationId)
         .put("backendUrl", backendUrl).put("model", model)
         .put("visualReview", visualReview).put("scienceReview", scienceReview)
@@ -179,6 +210,18 @@ data class PlanOcrDetails(
     val scienceUsedPages: Int = 0, val changes: List<PlanReviewChange> = emptyList(),
     val reviewWarnings: List<String> = emptyList()
 ) {
+    fun copyScienceReport(): String = buildString {
+        appendLine("Научные подсказки (не доказательство содержания рукописи)")
+        appendLine(scienceText)
+        if (sources.isNotEmpty()) {
+            appendLine()
+            appendLine("Источники:")
+            sources.forEachIndexed { index, source ->
+                appendLine("${index + 1}. ${source.title} — ${source.url}")
+            }
+        }
+    }.trimEnd()
+
     fun toJson(): JSONObject = JSONObject()
         .put("requests", requests).put("reportedRequests", reportedRequests)
         .put("inputTokens", inputTokens).put("outputTokens", outputTokens)

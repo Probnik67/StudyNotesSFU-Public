@@ -163,5 +163,33 @@ class UpgradePersistenceTest {
         assertFalse(canReanalyzeTestDraft("test", finalNote))
         assertFalse(selected.replaceTestDraftIfUnchanged(finalNote, "replacement", emptyList(), emptyList(), emptyList(), "contextual", null))
         assertEquals("clean copy", selected.noteById(sample.id)!!.finalText)
+
+        // Import a past note even when the schedule contains no lessons on that date.
+        val past = today.minusMonths(4)
+        val beforeSchedules = (1..2).map { selected.scheduleForSubgroup(it) }
+        val beforeNotes = selected.notes.toList()
+        assertTrue(selected.lessonsForDate(2, past).isEmpty())
+        val historic = selected.createManualNote("Historical subject", past, 2)
+        assertNull(historic.lessonId)
+        val historicPhoto = File(ctx.filesDir, "notes/${historic.id}/historic-photo.png")
+        photo.copyTo(historicPhoto)
+        selected.addImage(historic.id, historicPhoto.absolutePath)
+        selected.updateDraft(historic.id, "Historical draft", emptyList(), emptyList(), emptyList(), "contextual")
+        val pastReload = AppRepository(ctx)
+        val stored = pastReload.noteById(historic.id)!!
+        assertEquals(past, stored.date)
+        assertEquals("Historical subject", stored.subject)
+        assertEquals(2, stored.manualSubgroup)
+        assertEquals("Historical draft", stored.draftText)
+        assertArrayEquals(photoBytes, File(stored.imagePaths.single()).readBytes())
+        assertTrue(pastReload.notesForSubgroup(2).any { it.id == historic.id })
+        assertFalse(pastReload.notesForSubgroup(1).any { it.id == historic.id })
+        assertEquals(beforeSchedules, (1..2).map { pastReload.scheduleForSubgroup(it) })
+        assertEquals(beforeNotes, pastReload.notes.filter { it.id != historic.id })
+        assertEquals(cost, pastReload.localOpenAiCostUsd, 0.000001)
+        // Old manual records keep their original, shared archive visibility.
+        assertTrue(pastReload.notesForSubgroup(1).any { it.id == sample.id })
+        assertTrue(pastReload.notesForSubgroup(2).any { it.id == sample.id })
+
     }
 }

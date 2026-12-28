@@ -1893,11 +1893,31 @@ private fun ScheduleScreen(
 
 @Composable
 private fun AddNoteSubjectsScreen(repository: AppRepository, onBack: () -> Unit, onSubject: (String) -> Unit) {
-    val subjects = repository.subjectTeacherOptions(repository.selectedSubgroup).map { it.first }.distinct().sortedBy { it.lowercase(Locale("ru")) }
+    val subjects = (repository.subjectTeacherOptions(repository.selectedSubgroup).map { it.first } +
+        repository.notesForSubgroup(repository.selectedSubgroup).map { it.subject })
+        .map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase(Locale("ru")) }.sortedBy { it.lowercase(Locale("ru")) }
+    var customSubject by remember { mutableStateOf<String?>(null) }
+    customSubject?.let { name ->
+        AlertDialog(onDismissRequest = { customSubject = null }, title = { Text("Другая дисциплина") },
+            text = { OutlinedTextField(name, { customSubject = it }, label = { Text("Название дисциплины") },
+                singleLine = true, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
+                customSubject = null
+                onSubject(subjects.firstOrNull { it.equals(name.trim(), ignoreCase = true) } ?: name.trim())
+            }) { Text("Продолжить") } },
+            dismissButton = { TextButton(onClick = { customSubject = null }) { Text("Отмена") } })
+    }
     Scaffold(topBar = { TopAppBar(title = { Text("Добавить конспект", fontWeight = FontWeight.Bold) }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Назад") } }) }) { pad ->
         LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item { Text("Выбери дисциплину", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-            if (subjects.isEmpty()) item { Text("Сначала обнови расписание СФУ — список дисциплин пока пуст.") }
+            item {
+                OutlinedButton(onClick = { customSubject = "" }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Add, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Другая дисциплина")
+                }
+            }
+            if (subjects.isEmpty()) item { Text("В расписании пока нет дисциплин. Можно добавить свою.") }
             items(subjects.chunked(2)) { rowSubjects ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     rowSubjects.forEach { subject ->
@@ -1940,10 +1960,22 @@ private fun SubjectChoiceCard(subject: String, modifier: Modifier = Modifier, on
 private fun AddNoteDatesScreen(repository: AppRepository, subject: String, onBack: () -> Unit, onCapture: (String) -> Unit) {
     val dates = repository.scheduleForSubgroup(repository.selectedSubgroup).filter { it.subject.trim().equals(subject.trim(), ignoreCase = true) }.sortedByDescending { it.date }
     var selectedLesson by remember { mutableStateOf<Lesson?>(dates.firstOrNull { it.date == LocalDate.now() } ?: dates.firstOrNull()) }
+    var showManualDate by remember { mutableStateOf(false) }
+    if (showManualDate) HistoricalNoteDialog(repository, subject, onDismiss = { showManualDate = false }, onCapture = {
+        showManualDate = false
+        onCapture(it)
+    })
     Scaffold(topBar = { TopAppBar(title = { Text(subject, maxLines = 1, fontWeight = FontWeight.Bold) }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Назад") } }) }) { pad ->
         LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item { Text("Выбери день, к которому относится конспект", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
-            if (dates.isEmpty()) item { Text("В сохранённом расписании нет дат по этой дисциплине.") }
+            item {
+                Button(onClick = { showManualDate = true }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.CalendarMonth, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Добавить за другую дату")
+                }
+            }
+            if (dates.isEmpty()) item { Text("В сохранённом расписании нет дат по этой дисциплине. Выбери дату самостоятельно.") }
             items(dates, key = { it.id }) { lesson ->
                 val selected = selectedLesson?.id == lesson.id
                 Card(Modifier.fillMaxWidth().clickable { selectedLesson = lesson }, colors = CardDefaults.cardColors(containerColor = if (selected) Color(0xFFEDE5FF) else Color.White), border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null) {
@@ -1962,6 +1994,73 @@ private fun AddNoteDatesScreen(repository: AppRepository, subject: String, onBac
             }
         }
     }
+}
+
+/** Standalone historical notes never create or change schedule entries. */
+@Composable
+private fun HistoricalNoteDialog(repository: AppRepository, subject: String, onDismiss: () -> Unit, onCapture: (String) -> Unit) {
+    val context = LocalContext.current
+    val today = LocalDate.now()
+    val format = remember { DateTimeFormatter.ofPattern("dd.MM.uuuu").withResolverStyle(java.time.format.ResolverStyle.STRICT) }
+    var dateText by remember { mutableStateOf(today.format(format)) }
+    val date = remember(dateText) { runCatching { LocalDate.parse(dateText.trim(), format) }.getOrNull() }
+    val selectedDate = date?.takeUnless { it.isAfter(today) }
+    val subgroup = repository.selectedSubgroup
+    val matches = selectedDate?.let { day ->
+        repository.lessonsForDate(subgroup, day).filter { it.subject.trim().equals(subject.trim(), ignoreCase = true) }
+    }.orEmpty()
+    val existing = selectedDate?.let { day ->
+        repository.notesForSubgroup(subgroup).filter {
+            it.lessonId == null && it.date == day && it.subject.trim().equals(subject.trim(), ignoreCase = true)
+        }.sortedByDescending { it.createdAt }
+    }.orEmpty()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Конспект за другую дату") },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(subject, fontWeight = FontWeight.SemiBold)
+                Text("$subgroup подгруппа", fontSize = 12.sp)
+                OutlinedTextField(
+                    value = dateText, onValueChange = { dateText = it },
+                    label = { Text("Дата занятия (дд.мм.гггг)") }, singleLine = true,
+                    isError = selectedDate == null, modifier = Modifier.fillMaxWidth()
+                )
+                TextButton(onClick = {
+                    val initial = selectedDate ?: today
+                    android.app.DatePickerDialog(context, { _, y, m, d ->
+                        dateText = LocalDate.of(y, m + 1, d).format(format)
+                    }, initial.year, initial.monthValue - 1, initial.dayOfMonth).apply {
+                        datePicker.maxDate = java.util.Calendar.getInstance().timeInMillis
+                    }.show()
+                }) { Text("Выбрать в календаре") }
+                if (selectedDate == null) Text("Укажи существующую дату не позднее сегодняшней.", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                if (matches.isNotEmpty()) {
+                    Text("Занятия из сохранённого расписания", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    matches.forEach { lesson ->
+                        OutlinedButton(onClick = { onCapture(repository.createNoteForLesson(lesson).id) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("${lesson.start}–${lesson.end} · ${lesson.kind}")
+                        }
+                    }
+                }
+                if (existing.isNotEmpty()) {
+                    Text("Отдельные конспекты за этот день", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    existing.forEach { note ->
+                        OutlinedButton(onClick = { onCapture(note.id) }, modifier = Modifier.fillMaxWidth()) {
+                            Text("${note.createdAt.format(DateTimeFormatter.ofPattern("HH:mm"))} · ${note.imagePaths.size} стр. · ${statusLabel(note.status)}")
+                        }
+                    }
+                }
+                if (selectedDate != null) Text("Отдельный конспект сохранится в «Мои конспекты» по выбранной дате. Расписание не изменится.", fontSize = 12.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = selectedDate != null, onClick = {
+                selectedDate?.let { day -> onCapture(repository.createManualNote(subject, day, subgroup).id) }
+            }) { Text("Создать отдельный") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
 }
 
 @Composable
@@ -2489,6 +2588,24 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
 }
 
 @Composable
+private fun DiagnosticCopyButtons(diagnostics: OcrDiagnostics, mode: String, warnings: List<String> = emptyList()) {
+    val context = LocalContext.current
+    fun copy(label: String, text: String) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        android.widget.Toast.makeText(context, "$label скопирован", android.widget.Toast.LENGTH_SHORT).show()
+    }
+    OutlinedButton(onClick = {
+        copy("Отчёт диагностики", diagnostics.copySummary(ru.studynotes.sfu.BuildConfig.VERSION_NAME, mode, warnings))
+    }, modifier = Modifier.fillMaxWidth()) { Text("Копировать диагностику") }
+    val plan = diagnostics.planDetails
+    if (plan != null && plan.scienceText.isNotBlank() && plan.scienceStatus == "sources") {
+        OutlinedButton(onClick = { copy("Научный отчёт", plan.copyScienceReport()) },
+            modifier = Modifier.fillMaxWidth()) { Text("Копировать научный отчёт") }
+    }
+}
+
+@Composable
 internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2702,6 +2819,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         }
                         Text(modeLabel, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         val diagnostics = note.ocrDiagnostics
+                        diagnostics?.let { DiagnosticCopyButtons(it, note.ocrMode) }
                         if (diagnostics == null) {
                             Text("Подробности последнего анализа отсутствуют. Появятся после следующего распознавания.", fontSize = 11.sp)
                         } else if (note.ocrMode == "chatgpt_plan") {
@@ -2794,6 +2912,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                             Text(warning, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                         }
                         version.diagnostics?.let {
+                            DiagnosticCopyButtons(it, version.ocrMode, version.warnings)
                             if (version.ocrMode == "chatgpt_plan") {
                                 Text("ChatGPT · ${it.model} · ${it.seconds} с · лимит аккаунта", fontSize = 11.sp)
                                 it.planDetails?.let { details -> PlanOcrDetailsPanel(details) }

@@ -75,5 +75,23 @@ class OcrDiagnosticsTest {
         assertNull(restored.usage)
         assertNull(OcrDiagnostics.fromJson(diagnostics.toJson().apply { remove("planDetails") })!!.planDetails)
     }
+    @Test fun diagnosticExportSeparatesScienceReportAndOmitsIdentifiers() {
+        val plan = PlanOcrDetails(requests=5, reportedRequests=5, inputTokens=47876, outputTokens=5583,
+            recheckedPages=2, fullReview=true, textEdits=3, unresolved=5, scienceStatus="sources",
+            searchCalls=4, citationCount=9, scienceText="Full report",
+            sources=listOf(PlanSource("Reference", "https://example.org")),
+            changes=listOf(PlanReviewChange(1,2,"old","new")), reviewWarnings=listOf("Check formula"))
+        val diagnostics = OcrDiagnostics("private-request", "https://private.example", "gpt-6.3-astra",
+            "", "", null, 197, planDetails=plan)
+        val export = diagnostics.copySummary("0.8.78", "chatgpt_plan", listOf("Draft warning"))
+        for (part in listOf("0.8.78", "197", "47876", "5583", "5", "Check formula", "Draft warning", "«old» → «new»"))
+            assertTrue(export.contains(part))
+        assertFalse(export.contains("private-request"))
+        assertFalse(export.contains("private.example"))
+        assertFalse(export.contains("Full report"))
+        assertTrue(plan.copyScienceReport().contains("Full report"))
+        assertTrue(plan.copyScienceReport().contains("https://example.org"))
+    }
+
 }
 

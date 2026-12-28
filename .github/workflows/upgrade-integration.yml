@@ -2,7 +2,7 @@ name: Android Upgrade Integration
 on:
   workflow_dispatch:
   push:
-    branches: [feature/ocr-contextual-v0865, feature/backend-route-v0866, feature/ocr-reanalyze-v0867, feature/ocr-diagnostics-v0868, feature/editor-layout-v0869, feature/ocr-history-v0870, feature/ocr-reading-v0871, feature/ocr-budget-v0872, feature/chatgpt-plan-v0873, feature/chatgpt-auth-v0874, feature/chatgpt-foreground-v0875, feature/chatgpt-ocr-quality-v0876, feature/chatgpt-full-audit-v0877]
+    branches: [feature/ocr-contextual-v0865, feature/backend-route-v0866, feature/ocr-reanalyze-v0867, feature/ocr-diagnostics-v0868, feature/editor-layout-v0869, feature/ocr-history-v0870, feature/ocr-reading-v0871, feature/ocr-budget-v0872, feature/chatgpt-plan-v0873, feature/chatgpt-auth-v0874, feature/chatgpt-foreground-v0875, feature/chatgpt-ocr-quality-v0876, feature/chatgpt-full-audit-v0877, feature/historical-notes-v0878]
   pull_request:
     branches: [main]
 permissions:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          ref: f19f6b4a9c23855f2eef1133463cfb13866860e6
+          ref: 3b43ba087606cc7abb8384a3fb5f61df093932b8
           path: legacy
       - uses: actions/setup-java@v4
         with:

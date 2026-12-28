@@ -328,7 +328,7 @@ class AppRepository(private val context: Context) {
 
     fun notesForSubgroup(subgroup: Int): List<Note> = notes.filter { note ->
         val sg = subgroupForLessonId(note.lessonId)
-        sg == subgroup || (sg == null && note.lessonId == null)
+        sg == subgroup || (note.lessonId == null && (note.manualSubgroup == null || note.manualSubgroup == subgroup))
     }
 
 
@@ -520,8 +520,10 @@ class AppRepository(private val context: Context) {
         return note
     }
 
-    fun createManualNote(subject: String, date: LocalDate = LocalDate.now()): Note {
-        val note = Note(lessonId = null, subject = subject, date = date)
+    fun createManualNote(subject: String, date: LocalDate = LocalDate.now(), subgroup: Int? = null): Note {
+        require(subject.isNotBlank())
+        require(subgroup == null || subgroup in 1..2)
+        val note = Note(lessonId = null, subject = subject.trim(), date = date, manualSubgroup = subgroup)
         notes.add(note)
         ensureNoteFolder(note.id)
         save()
@@ -1063,6 +1065,7 @@ class AppRepository(private val context: Context) {
         val notesJson = JSONArray()
         notes.forEach { n -> notesJson.put(JSONObject().apply {
             put("id", n.id); put("lessonId", n.lessonId); put("subject", n.subject); put("date", n.date.toString())
+            n.manualSubgroup?.let { put("manualSubgroup", it) }
             put("createdAt", n.createdAt.toString()); put("status", n.status.name); put("draftText", n.draftText); put("finalText", n.finalText)
             if (n.ocrMode.isNotBlank()) put("ocrMode", n.ocrMode)
             n.scientificVerification?.let { put("scientificVerification", ScientificVerificationCodec.toJson(it)) }
@@ -1331,7 +1334,8 @@ class AppRepository(private val context: Context) {
                     ocrMode = o.optString("ocrMode"),
                     scientificVerification = ScientificVerificationCodec.fromStorage(o.optJSONObject("scientificVerification"), draftText, imagePaths),
                     ocrDiagnostics = OcrDiagnostics.fromJson(o.optJSONObject("ocrDiagnostics")),
-                    ocrHistory = OcrDraftHistoryCodec.decode(o.optJSONArray("ocrHistory"))
+                    ocrHistory = OcrDraftHistoryCodec.decode(o.optJSONArray("ocrHistory")),
+                    manualSubgroup = o.optInt("manualSubgroup", 0).takeIf { it in 1..2 }
                 )
             }.toMutableList()
 

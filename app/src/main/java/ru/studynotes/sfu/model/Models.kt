@@ -53,7 +53,8 @@ data class Note(
     val ocrMode: String = "",
     val scientificVerification: ScientificVerification? = null,
     val ocrDiagnostics: OcrDiagnostics? = null,
-    val ocrHistory: List<OcrDraftVersion> = emptyList()
+    val ocrHistory: List<OcrDraftVersion> = emptyList(),
+    val manualSubgroup: Int? = null
 )
 
 enum class HomeworkBindingMode { MANUAL, NEXT_LESSON, NO_DEADLINE }
