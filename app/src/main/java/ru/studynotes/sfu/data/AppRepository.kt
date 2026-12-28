@@ -873,6 +873,35 @@ class AppRepository(private val context: Context) {
         return OcrReplacementOutcome.APPLIED
     }
 
+    /** Plan OCR is experimental: never silently replace an existing draft. */
+    fun acceptPlanDraftIfUnchanged(expected: Note, text: String, uncertain: List<UncertainRange>,
+                                   pageLinks: List<PageLink>, model: String, seconds: Int): OcrReplacementOutcome {
+        val current = noteById(expected.id) ?: return OcrReplacementOutcome.REJECTED
+        if (updateChannel != "test" || current != expected || text.isBlank() ||
+            current.finalText.isNotBlank() || current.status !in listOf(NoteStatus.LOCAL, NoteStatus.DRAFT_READY, NoteStatus.WAITING_CONNECTION))
+            return OcrReplacementOutcome.REJECTED
+        val diagnostics = OcrDiagnostics(
+            operationId = java.util.UUID.randomUUID().toString(),
+            backendUrl = "https://api.openai.com/v1",
+            model = model,
+            visualReview = "",
+            scienceReview = "",
+            sameAsPrevious = current.draftText.takeIf { it.isNotBlank() }?.let { it == text },
+            seconds = seconds,
+            strategy = "chatgpt_plan"
+        )
+        if (current.draftText.isBlank()) {
+            updateDraft(current.id, text, uncertain, pageLinks, emptyList(), "chatgpt_plan", null, diagnostics)
+            return OcrReplacementOutcome.APPLIED
+        }
+        val candidate = OcrDraftVersion(kind = "candidate", text = text, imagePaths = current.imagePaths,
+            uncertainRanges = uncertain, pageLinks = pageLinks, sourceAnchors = emptyList(),
+            ocrMode = "chatgpt_plan", scientificVerification = null, diagnostics = diagnostics,
+            warnings = OcrCoverageComparison.warnings(current.draftText, text))
+        updateNote(current.id) { n -> n.copy(ocrHistory = OcrDraftVersion.prepend(n.ocrHistory, candidate)) }
+        return OcrReplacementOutcome.HELD_FOR_REVIEW
+    }
+
     /** Test-only compatibility wrapper. A retained candidate is not an applied replacement. */
     fun replaceTestDraftIfUnchanged(
         expected: Note,

@@ -2,7 +2,7 @@ name: Android Upgrade Integration
 on:
   workflow_dispatch:
   push:
-    branches: [feature/ocr-contextual-v0865, feature/backend-route-v0866, feature/ocr-reanalyze-v0867, feature/ocr-diagnostics-v0868, feature/editor-layout-v0869, feature/ocr-history-v0870, feature/ocr-reading-v0871, feature/ocr-budget-v0872]
+    branches: [feature/ocr-contextual-v0865, feature/backend-route-v0866, feature/ocr-reanalyze-v0867, feature/ocr-diagnostics-v0868, feature/editor-layout-v0869, feature/ocr-history-v0870, feature/ocr-reading-v0871, feature/ocr-budget-v0872, feature/chatgpt-plan-v0873]
   pull_request:
     branches: [main]
 permissions:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          ref: a4eafe480edf7d0304a31bdc79bc5e1a2fd0e72c
+          ref: 8fcc1ff3cb05f69d2ef796c90f73c53c24f19289
           path: legacy
       - uses: actions/setup-java@v4
         with:

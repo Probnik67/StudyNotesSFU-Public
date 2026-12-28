@@ -12,6 +12,7 @@ on:
       - feature/ocr-history-v0870
       - feature/ocr-reading-v0871
       - feature/ocr-budget-v0872
+      - feature/chatgpt-plan-v0873
   pull_request:
     branches:
       - main

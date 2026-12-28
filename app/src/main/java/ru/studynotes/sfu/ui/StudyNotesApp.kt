@@ -2212,6 +2212,8 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
     var pendingFile by remember { mutableStateOf<File?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var planExpected by remember(noteId) { mutableStateOf<Note?>(null) }
+    var planStarted by remember { mutableStateOf(0L) }
     var selectedPageIndex by remember(noteId) { mutableIntStateOf((initialNote.imagePaths.size - 1).coerceAtLeast(0)) }
     var zoomStartIndex by remember { mutableStateOf<Int?>(null) }
 
@@ -2222,6 +2224,20 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
         if (note.imagePaths.isEmpty()) selectedPageIndex = 0
         else if (selectLast) selectedPageIndex = note.imagePaths.lastIndex
         else selectedPageIndex = selectedPageIndex.coerceIn(0, note.imagePaths.lastIndex)
+    }
+
+    planExpected?.let { expected ->
+        PlanNoteDialog(expected, onDismiss = { planExpected = null }) { result ->
+            val outcome = repository.acceptPlanDraftIfUnchanged(expected, result.text, result.ranges, result.links,
+                result.model, ((System.nanoTime() - planStarted) / 1_000_000_000L).toInt())
+            planExpected = null
+            refreshNote()
+            info = when (outcome) {
+                OcrReplacementOutcome.APPLIED -> "Черновик готов · лимит ChatGPT, без запроса платного API."
+                OcrReplacementOutcome.HELD_FOR_REVIEW -> "Новый результат: Черновик → Диагностика → Версии черновика."
+                OcrReplacementOutcome.REJECTED -> "Новый результат не заменил черновик: запись изменилась."
+            }
+        }
     }
 
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -2351,6 +2367,15 @@ private fun CaptureScreen(repository: AppRepository, noteId: String, onBack: () 
                 Text("Листай фотографии пальцем влево/вправо. Порядок страниц можно менять кнопками; если черновик уже создан, его блоки перестраиваются в том же порядке.", fontSize = 12.sp)
             }
 
+            if (repository.updateChannel == "test" && note.finalText.isBlank() && note.imagePaths.isNotEmpty()) {
+                OutlinedButton(onClick = {
+                    planExpected = repository.noteById(noteId)
+                    planStarted = System.nanoTime()
+                }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                    Text("Распознать через ChatGPT (тест)")
+                }
+            }
+
             if (note.draftText.isBlank()) {
                 Button(onClick = {
                     if (repository.backendUrl.isBlank()) {
@@ -2475,11 +2500,11 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
     var note by remember(noteId) { mutableStateOf(initialNote) }
     var field by remember(note.id) {
         val raw = note.finalText.ifBlank { note.draftText }
-        mutableStateOf(TextFieldValue(if (note.ocrMode == "contextual") raw else repairPhysicalWordBreaks(raw)))
+        mutableStateOf(TextFieldValue(if (note.ocrMode in setOf("contextual", "chatgpt_plan")) raw else repairPhysicalWordBreaks(raw)))
     }
     var sourceAnchors by remember(note.id) { mutableStateOf(note.sourceAnchors) }
     var uncertain by remember(note.id) {
-        mutableStateOf(if (note.ocrMode == "contextual")
+        mutableStateOf(if (note.ocrMode in setOf("contextual", "chatgpt_plan"))
             adjustUncertainRanges(note.draftText, field.text, note.uncertainRanges) else emptyList())
     }
     var scientificVerification by remember(note.id) {
@@ -2491,6 +2516,8 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
     var zoomStartIndex by remember { mutableStateOf<Int?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showOcrDetails by remember(noteId) { mutableStateOf(false) }
+    var planExpected by remember(noteId) { mutableStateOf<Note?>(null) }
+    var planStarted by remember { mutableStateOf(0L) }
     var showVersions by remember(noteId) { mutableStateOf(false) }
     var selectedVersionId by remember(noteId) { mutableStateOf<String?>(null) }
     var showVersionConfirm by remember(noteId) { mutableStateOf(false) }
@@ -2504,10 +2531,10 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
     fun reloadDraft() {
         note = repository.noteById(noteId) ?: return
         val raw = note.draftText
-        val displayed = if (note.ocrMode == "contextual") raw else repairPhysicalWordBreaks(raw)
+        val displayed = if (note.ocrMode in setOf("contextual", "chatgpt_plan")) raw else repairPhysicalWordBreaks(raw)
         field = TextFieldValue(displayed)
         sourceAnchors = if (displayed == raw) note.sourceAnchors else adjustSourceAnchors(raw, displayed, note.sourceAnchors)
-        uncertain = if (note.ocrMode == "contextual") adjustUncertainRanges(raw, displayed, note.uncertainRanges) else emptyList()
+        uncertain = if (note.ocrMode in setOf("contextual", "chatgpt_plan")) adjustUncertainRanges(raw, displayed, note.uncertainRanges) else emptyList()
         scientificVerification = note.scientificVerification?.afterEdit(raw, displayed)
         selectedImage = note.imagePaths.firstOrNull()
     }
@@ -2623,6 +2650,24 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
         )
     }
 
+    planExpected?.let { expected ->
+        PlanNoteDialog(expected, onDismiss = { planExpected = null }) { result ->
+            val outcome = repository.acceptPlanDraftIfUnchanged(expected, result.text, result.ranges, result.links,
+                result.model, ((System.nanoTime() - planStarted) / 1_000_000_000L).toInt())
+            planExpected = null
+            when (outcome) {
+                OcrReplacementOutcome.APPLIED -> { reloadDraft(); message = "Черновик готов · лимит ChatGPT." }
+                OcrReplacementOutcome.HELD_FOR_REVIEW -> {
+                    note = repository.noteById(noteId) ?: note
+                    selectedVersionId = note.ocrHistory.firstOrNull()?.id
+                    showVersions = true
+                    message = "Новый результат ChatGPT сохранён отдельно для сверки."
+                }
+                OcrReplacementOutcome.REJECTED -> message = "Новый результат не заменил черновик: запись изменилась."
+            }
+        }
+    }
+
     if (showOcrDetails) {
         AlertDialog(
             onDismissRequest = { showOcrDetails = false },
@@ -2638,12 +2683,19 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         }) { Text("Версии черновика (${note.ocrHistory.size})") }
                     }
                     if (repository.updateChannel == "test" && !isFinal) {
+                        if (note.imagePaths.isNotEmpty()) TextButton(onClick = {
+                            repository.saveEditedDraft(noteId, field.text, uncertain, sourceAnchors, scientificVerification)
+                            planExpected = repository.noteById(noteId)
+                            planStarted = System.nanoTime()
+                            showOcrDetails = false
+                        }, enabled = !reanalyzing && !syncingFinal) { Text("Распознать через ChatGPT (тест)") }
                         TextButton(onClick = {
                             formulaPreviewText = field.text
                             formulaPreviewFromHistory = false
                             showOcrDetails = false
                         }) { Text("Просмотр формул") }
                         val modeLabel = when (note.ocrMode) {
+                            "chatgpt_plan" -> "Распознавание: напрямую через ChatGPT (лимит аккаунта)"
                             "contextual" -> "Распознавание: контекстное (новые правила)"
                             "baseline" -> "Распознавание: обычное (базовый режим)"
                             else -> "Распознавание: сервер не сообщил режим"
@@ -2652,6 +2704,9 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         val diagnostics = note.ocrDiagnostics
                         if (diagnostics == null) {
                             Text("Подробности последнего анализа отсутствуют. Появятся после следующего распознавания.", fontSize = 11.sp)
+                        } else if (note.ocrMode == "chatgpt_plan") {
+                            Text("Модель: ${diagnostics.model} · ${diagnostics.seconds} с", fontSize = 11.sp)
+                            Text("Источник: прямой запрос OpenAI. Отдельная стоимость API не начислялась; расходуется лимит ChatGPT.", fontSize = 11.sp)
                         } else {
                             Text("Версия backend: ${diagnostics.backendVersion.ifBlank { "не записана" }}", fontSize = 11.sp)
                             OcrCostDetails(diagnostics.usage ?: repository.recordedOcrUsage(diagnostics.operationId), diagnostics.usageStages)
@@ -2738,12 +2793,16 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                             Text(warning, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                         }
                         version.diagnostics?.let {
+                            if (version.ocrMode == "chatgpt_plan") {
+                                Text("ChatGPT · ${it.model} · ${it.seconds} с · лимит аккаунта", fontSize = 11.sp)
+                            } else {
                             Text("Версия backend: ${it.backendVersion.ifBlank { "не записана" }}", fontSize = 11.sp)
                             OcrCostDetails(it.usage ?: repository.recordedOcrUsage(it.operationId), it.usageStages)
                             it.editsApplied?.let { count -> Text("Исправлений принято: $count · отклонено: ${it.editsSkipped ?: 0}", fontSize = 11.sp) }
                             Text("Модель: ${it.model} · ${it.seconds} с", fontSize = 11.sp)
                             Text("Визуальная перепроверка: ${it.reviewLabel()}", fontSize = 11.sp)
                             it.pageReviewLabels().forEach { label -> Text(label, fontSize = 11.sp) }
+                            }
                         }
                         if (version.imagePaths != note.imagePaths)
                             Text("Состав или порядок фотографий изменился. Текст можно копировать, но нельзя восстановить вместе с прежней разметкой.", fontSize = 12.sp)
@@ -2940,7 +2999,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                 value = field,
                 readOnly = reanalyzing,
                 onValueChange = { nv ->
-                    val repaired = if (note.ocrMode == "contextual") nv.text else repairPhysicalWordBreaks(nv.text)
+                    val repaired = if (note.ocrMode in setOf("contextual", "chatgpt_plan")) nv.text else repairPhysicalWordBreaks(nv.text)
                     val selection = nv.selection.start.coerceAtMost(repaired.length)
                     val fixedValue = if (repaired == nv.text) nv else TextFieldValue(repaired, androidx.compose.ui.text.TextRange(selection))
                     val newAnchors = adjustSourceAnchors(field.text, fixedValue.text, sourceAnchors)
@@ -2951,7 +3010,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                     selectedImage = imageForCursor(fixedValue.selection.start)
                 },
                 modifier = Modifier.fillMaxWidth().weight(1f).testTag("draft-editor"),
-                visualTransformation = if (note.ocrMode == "contextual" && !isFinal)
+                visualTransformation = if (note.ocrMode in setOf("contextual", "chatgpt_plan") && !isFinal)
                     UncertainHighlightTransformation(uncertain, expandWords = false)
                     else VisualTransformation.None,
                 label = { Text("Текст конспекта") }
@@ -2966,6 +3025,10 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                 Button(onClick = {
                     repository.makeFinal(noteId, field.text)
                     note = repository.noteById(noteId)!!
+                    if (note.ocrMode == "chatgpt_plan") {
+                        message = "Чистовик сохранён локально, без платного запроса API."
+                        return@Button
+                    }
                     if (repository.backendUrl.isBlank()) {
                         message = "Чистовик сохранён локально. Backend не настроен."
                         return@Button
@@ -3485,6 +3548,10 @@ subgroupMessage?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorSch
                         updateStatus?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary) }
                     }
                 }
+            }
+
+            if (repository.updateChannel == "test") {
+                item { ChatGptPlanSettings() }
             }
 
             item {
