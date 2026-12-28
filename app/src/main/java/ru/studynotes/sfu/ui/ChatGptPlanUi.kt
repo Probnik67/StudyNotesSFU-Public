@@ -214,12 +214,15 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
                     }, enabled = !busy && !checking, modifier = Modifier.fillMaxWidth()) { Text("Проверить сеть OpenAI") }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = review, onCheckedChange = { review = it }, enabled = !busy && !checking)
-                        Text("Повторно прочитать отмеченные места (до 2 страниц, 1 запрос на страницу)", fontSize = 12.sp)
+                        Text("Полная сверка всего текста с фото (1 дополнительный запрос на каждую страницу)", fontSize = 12.sp)
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = science, onCheckedChange = { science = it }, enabled = !busy && !checking)
-                        Text("Научная проверка в интернете (1 дополнительный запрос; только текст, отдельный отчёт)", fontSize = 12.sp)
+                        Text("Научный поиск для уточнения терминов и формул (1 дополнительный запрос; подтверждённые подсказки помогут полной сверке)", fontSize = 12.sp)
                     }
+                }
+                if (!loading && account?.enabled == true && !account?.model.isNullOrBlank()) {
+                    Text("План: ${note.imagePaths.size * (if (review) 2 else 1) + (if (science) 1 else 0)} запросов модели, если все стадии доступны. Поиск может включать несколько обращений к источникам.", fontSize = 12.sp)
                 }
                 if (busy || checking || loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (info.isNotBlank()) Text(info, fontSize = 12.sp)
@@ -256,15 +259,33 @@ internal fun PlanOcrDetailsPanel(details: PlanOcrDetails) {
             if (details.reportedRequests < details.requests) " (частичные данные)" else "", fontSize = 12.sp)
     } else Text("Данные о токенах не получены.", fontSize = 12.sp)
     Text("Процент лимита смотри в настройках использования ChatGPT; токены не равны процентам.", fontSize = 11.sp)
-    Text("Повторно прочитано: ${details.recheckedPages} стр. · уточнено отметок: ${details.resolvedMarkers} · осталось: ${details.remainingMarkers}", fontSize = 12.sp)
+    if (details.fullReview) {
+        Text("Полная сверка: ${details.recheckedPages} стр. · замен фрагментов: ${details.textEdits} · осталось маркеров: ${details.remainingMarkers}", fontSize = 12.sp)
+        if (details.unresolved > 0) {
+            Text("Дополнительно отмечено сомнительных мест: ${details.unresolved}", fontSize = 12.sp)
+            details.reviewWarnings.take(8).forEach { Text(it, fontSize = 12.sp) }
+        }
+        if (details.scienceUsedPages > 0) Text("Научные подсказки переданы при сверке ${details.scienceUsedPages} стр.", fontSize = 12.sp)
+        if (details.changes.isNotEmpty()) {
+            Text("Принятые изменения (по мнению модели, подтверждены фото):", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+            details.changes.take(12).forEach { edit ->
+                Text("Стр. ${edit.page}, строка ${edit.line}: «${edit.old}» → «${edit.newText}»", fontSize = 12.sp)
+            }
+            if (details.textEdits > 12) Text("Показано 12 из ${details.textEdits} изменений.", fontSize = 11.sp)
+        }
+    } else Text("Повторно прочитано: ${details.recheckedPages} стр. · уточнено отметок: ${details.resolvedMarkers} · осталось: ${details.remainingMarkers}", fontSize = 12.sp)
     when (details.reviewStatus) {
         "failed" -> Text("Дополнительная перепроверка прервана; первое чтение сохранено.", fontSize = 12.sp)
+        "partial_full" -> Text("Часть страниц не прошла полную сверку; для них оставлено первое чтение.", fontSize = 12.sp)
+        "limit" -> Text("Сверка остановлена из-за лимита ChatGPT; первое чтение сохранено.", fontSize = 12.sp)
         "bounded" -> Text("Перепроверка ограничена двумя страницами за один запуск.", fontSize = 12.sp)
         "disabled" -> Text("Повторное чтение отключено.", fontSize = 12.sp)
     }
+    if (details.searchCalls != null) Text("Подтверждённые завершённые вызовы веб-инструмента: ${details.searchCalls} · ссылки: ${details.citationCount ?: 0}", fontSize = 12.sp)
+    if (details.scienceError.isNotBlank()) Text(details.scienceError, fontSize = 11.sp)
     when (details.scienceStatus) {
         "sources" -> {
-            Text("Научные замечания к машинному результату (не исправления в конспекте)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text("Научные подсказки к первому чтению (не доказательство содержания рукописи)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             Text(buildAnnotatedString {
                 append(details.scienceText)
                 append("\n\nИсточники:")
@@ -280,6 +301,8 @@ internal fun PlanOcrDetailsPanel(details: PlanOcrDetails) {
         "not_requested" -> Text("Научная проверка отключена.", fontSize = 12.sp)
         "unsupported" -> Text("Веб-поиск не разрешён для текущей модели или аккаунта.", fontSize = 12.sp)
         "limit" -> Text("Лимит ChatGPT исчерпан; научная проверка остановлена.", fontSize = 12.sp)
+        "no_search" -> Text("Сервер завершил запрос, но не подтвердил вызов веб-инструмента; подсказки не использованы.", fontSize = 12.sp)
+        "no_citations" -> Text("Веб-инструмент вызван, но не получены проверяемые ссылки; подсказки не использованы.", fontSize = 12.sp)
         "no_sources" -> Text("Нет подтверждённого веб-поиска со ссылками; научный отчёт не сохранён.", fontSize = 12.sp)
         "too_long" -> Text("Научная проверка пропущена: больше 12 000 знаков.", fontSize = 12.sp)
         "skipped" -> Text("Научная проверка пропущена после сбоя повторного чтения.", fontSize = 12.sp)

@@ -1,14 +1,14 @@
-name: Signed OCR Test Release 0.8.76 (certificate check)
+name: Signed OCR Test Release 0.8.77 (certificate check)
 on:
   push:
-    branches: [feature/chatgpt-ocr-quality-v0876]
+    branches: [feature/chatgpt-full-audit-v0877]
     paths: ['.github/workflows/ocr-test-release.yml']
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: studynotes-ocr-test-release-0876
+  group: studynotes-ocr-test-release-0877
   cancel-in-progress: false
 
 jobs:
@@ -90,9 +90,9 @@ jobs:
           test -x "$tools/aapt"
           mkdir -p signed
           "$tools/zipalign" -P 16 -f 4 unsigned/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
-          "$tools/apksigner" sign --ks "$key" --ks-key-alias "$SIGNING_KEY_ALIAS" --ks-pass env:SIGNING_STORE_PASSWORD --key-pass env:SIGNING_KEY_PASSWORD --out signed/StudyNotesSFU-v0.8.76-release.apk "$RUNNER_TEMP/aligned.apk"
-          old=updates/apk/StudyNotesSFU-v0.8.75-release.apk
-          new=signed/StudyNotesSFU-v0.8.76-release.apk
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias "$SIGNING_KEY_ALIAS" --ks-pass env:SIGNING_STORE_PASSWORD --key-pass env:SIGNING_KEY_PASSWORD --out signed/StudyNotesSFU-v0.8.77-release.apk "$RUNNER_TEMP/aligned.apk"
+          old=updates/apk/StudyNotesSFU-v0.8.76-release.apk
+          new=signed/StudyNotesSFU-v0.8.77-release.apk
           test -s "$old"
           "$tools/apksigner" verify --print-certs "$old" > "$RUNNER_TEMP/old-cert"
           "$tools/apksigner" verify --print-certs "$new" > "$RUNNER_TEMP/new-cert"
@@ -117,13 +117,13 @@ jobs:
           assert old == new, "Actual signer mismatch; do not publish"
           PY
           "$tools/aapt" dump badging "$new" > "$RUNNER_TEMP/new-badging"
-          grep -F "package: name='ru.studynotes.sfu' versionCode='103' versionName='0.8.76'" "$RUNNER_TEMP/new-badging"
+          grep -F "package: name='ru.studynotes.sfu' versionCode='104' versionName='0.8.77'" "$RUNNER_TEMP/new-badging"
           sha256sum "$new"
       - name: Upload verified signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: StudyNotesSFU-v0.8.76-signed
-          path: signed/StudyNotesSFU-v0.8.76-release.apk
+          name: StudyNotesSFU-v0.8.77-signed
+          path: signed/StudyNotesSFU-v0.8.77-release.apk
           if-no-files-found: error
           retention-days: 7
 
@@ -149,23 +149,23 @@ jobs:
           d = Path("updates")
           p = d / "test.json"
           prior = json.loads(p.read_text(encoding="utf-8"))
-          assert prior["versionCode"] == 102 and prior["versionName"] == "0.8.75", "Test channel changed; do not overwrite"
-          source = Path("signed/StudyNotesSFU-v0.8.76-release.apk")
-          target = d / "apk/StudyNotesSFU-v0.8.76-release.apk"
+          assert prior["versionCode"] == 103 and prior["versionName"] == "0.8.76", "Test channel changed; do not overwrite"
+          source = Path("signed/StudyNotesSFU-v0.8.77-release.apk")
+          target = d / "apk/StudyNotesSFU-v0.8.77-release.apk"
           assert not target.exists(), "Version already exists"
           shutil.copyfile(source, target)
           shutil.copyfile(source, d / "apk/StudyNotesSFU-test-latest.apk")
-          metadata = {"versionCode": 103, "versionName": "0.8.76",
-                      "apkUrl": "https://raw.githubusercontent.com/Probnik67/StudyNotesSFU-Updates/main/apk/StudyNotesSFU-v0.8.76-release.apk",
-                      "notes": "Test: улучшенное чтение, выборочная перепроверка, научный веб-отчёт, диагностика сети и токенов ChatGPT.",
+          metadata = {"versionCode": 104, "versionName": "0.8.77",
+                      "apkUrl": "https://raw.githubusercontent.com/Probnik67/StudyNotesSFU-Updates/main/apk/StudyNotesSFU-v0.8.77-release.apk",
+                      "notes": "Test: полный визуальный аудит всех страниц, научные подсказки перед сверкой и диагностика вызовов веб-поиска.",
                       "required": False}
           p.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           PY
           cd updates
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- test.json apk/StudyNotesSFU-v0.8.76-release.apk apk/StudyNotesSFU-test-latest.apk
+          git add -- test.json apk/StudyNotesSFU-v0.8.77-release.apk apk/StudyNotesSFU-test-latest.apk
           git diff --cached --quiet -- stable.json
-          git commit -m 'Publish signed StudyNotesSFU 0.8.76 to Test only'
+          git commit -m 'Publish signed StudyNotesSFU 0.8.77 to Test only'
           git push git@github.com:Probnik67/StudyNotesSFU-Updates.git HEAD:main
 

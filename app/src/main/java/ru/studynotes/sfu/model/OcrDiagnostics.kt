@@ -165,13 +165,19 @@ data class PlanSource(val title: String, val url: String) {
     }
 }
 
+data class PlanReviewChange(val page: Int, val line: Int, val old: String, val newText: String)
+
 data class PlanOcrDetails(
     val requests: Int = 0, val reportedRequests: Int = 0,
     val inputTokens: Long = 0, val outputTokens: Long = 0,
     val recheckedPages: Int = 0, val resolvedMarkers: Int = 0,
     val remainingMarkers: Int = 0, val reviewStatus: String = "",
     val scienceStatus: String = "not_requested", val scienceText: String = "",
-    val sources: List<PlanSource> = emptyList()
+    val sources: List<PlanSource> = emptyList(),
+    val fullReview: Boolean = false, val textEdits: Int = 0, val unresolved: Int = 0,
+    val searchCalls: Int? = null, val citationCount: Int? = null, val scienceError: String = "",
+    val scienceUsedPages: Int = 0, val changes: List<PlanReviewChange> = emptyList(),
+    val reviewWarnings: List<String> = emptyList()
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("requests", requests).put("reportedRequests", reportedRequests)
@@ -179,6 +185,15 @@ data class PlanOcrDetails(
         .put("recheckedPages", recheckedPages).put("resolvedMarkers", resolvedMarkers)
         .put("remainingMarkers", remainingMarkers).put("reviewStatus", reviewStatus)
         .put("scienceStatus", scienceStatus).put("scienceText", scienceText)
+        .put("fullReview", fullReview).put("textEdits", textEdits).put("unresolved", unresolved)
+        .put("scienceUsedPages", scienceUsedPages).put("scienceError", scienceError)
+        .put("reviewWarnings", JSONArray(reviewWarnings.take(30)))
+        .apply { searchCalls?.let { put("searchCalls", it) }; citationCount?.let { put("citationCount", it) } }
+        .put("changes", JSONArray().apply {
+            changes.take(30).forEach {
+                put(JSONObject().put("page", it.page).put("line", it.line).put("old", it.old).put("new", it.newText))
+            }
+        })
         .put("sources", JSONArray().apply {
             sources.forEach { put(JSONObject().put("title", it.title).put("url", it.url)) }
         })
@@ -187,6 +202,8 @@ data class PlanOcrDetails(
             if (o == null) return null
             val requests = o.optInt("requests").coerceAtLeast(0)
             val a = o.optJSONArray("sources") ?: JSONArray()
+            val changes = o.optJSONArray("changes") ?: JSONArray()
+            val warnings = o.optJSONArray("reviewWarnings") ?: JSONArray()
             return PlanOcrDetails(requests, o.optInt("reportedRequests").coerceIn(0, requests),
                 o.optLong("inputTokens").coerceAtLeast(0), o.optLong("outputTokens").coerceAtLeast(0),
                 o.optInt("recheckedPages").coerceAtLeast(0), o.optInt("resolvedMarkers").coerceAtLeast(0),
@@ -194,7 +211,20 @@ data class PlanOcrDetails(
                 o.optString("scienceStatus"), o.optString("scienceText").take(20_000),
                 (0 until minOf(a.length(), 30)).mapNotNull { i ->
                     a.optJSONObject(i)?.let { PlanSource.parse(it.optString("title"), it.optString("url")) }
-                }.distinctBy { it.url })
+                }.distinctBy { it.url },
+                o.optBoolean("fullReview"), o.optInt("textEdits").coerceAtLeast(0),
+                o.optInt("unresolved").coerceAtLeast(0),
+                o.optInt("searchCalls",-1).takeIf { it >= 0 }, o.optInt("citationCount",-1).takeIf { it >= 0 },
+                o.optString("scienceError").take(350), o.optInt("scienceUsedPages").coerceAtLeast(0),
+                (0 until minOf(changes.length(),30)).mapNotNull { i ->
+                    val c = changes.optJSONObject(i) ?: return@mapNotNull null
+                    val page = c.optInt("page"); val line = c.optInt("line")
+                    val old = c.optString("old"); val new = c.optString("new")
+                    if (page > 0 && line > 0 && old.isNotBlank() && new.isNotBlank())
+                        PlanReviewChange(page, line, old.take(180), new.take(200)) else null
+                }, (0 until minOf(warnings.length(),30)).mapNotNull { i ->
+                    warnings.optString(i).take(280).takeIf { it.isNotBlank() }
+                })
         }
     }
 }

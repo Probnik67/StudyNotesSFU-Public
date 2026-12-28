@@ -54,6 +54,7 @@ class PlanProtocolTest {
         assertFalse(PlanProtocol.request("m", "text").has("tools"))
         val r = PlanProtocol.request("m", "text", webSearch = true)
         assertEquals("web_search", r.getJSONArray("tools").getJSONObject(0).getString("type"))
+        assertEquals("required", r.getString("tool_choice"))
         assertFalse(r.getBoolean("store"))
         assertEquals(1, r.getJSONArray("input").getJSONObject(0).getJSONArray("content").length())
     }
@@ -82,6 +83,32 @@ class PlanProtocolTest {
         val noSearch = PlanProtocol.readDetailedResponse((delta + """data: {"type":"response.completed","response":{"status":"completed"}}""" + "\n\n").reader().buffered())
         assertFalse(noSearch.searched)
         assertNull(noSearch.inputTokens)
+    }
+    @Test fun fullAuditCorrectsConfidentMistakesWithoutChangingOtherLines() {
+        val page = "BiJ₃ + KJ → K₃[BiJ₆]\n    фиолет. раствор\nК.ч. — 6"
+        val answer = """{"edits":[{"line":2,"old":"фиолет.","new":"оранж.","basis":"photo"}],"unresolved":[]}"""
+        val result = PlanProtocol.applyFullReview(page, answer)!!
+        assertEquals("BiJ₃ + KJ → K₃[BiJ₆]\n    оранж. раствор\nК.ч. — 6", result.text)
+        assertEquals(1, result.edits.size)
+        assertEquals(page, PlanProtocol.applyFullReview(page, """{"edits":[]}""")!!.text)
+        assertNull(PlanProtocol.applyFullReview(page, """{"edits":[{"line":2,"old":"фиолет.","new":"оранж.","basis":"science"}]}"""))
+        assertNull(PlanProtocol.applyFullReview(page, """{"edits":[{"line":2,"old":"не существует","new":"оранж.","basis":"photo"}]}"""))
+        assertNull(PlanProtocol.applyFullReview(page, """{"edits":[{"line":2,"old":"фиолет.","new":"оранж.","basis":"photo"},{"line":2,"old":"фиолет. раствор","new":"другой раствор","basis":"photo"}]}"""))
+        assertNull(PlanProtocol.applyFullReview("да да", """{"edits":[{"line":1,"old":"да","new":"нет","basis":"photo"}]}"""))
+    }
+
+    @Test fun streamSearchEvidenceSurvivesEmptyTerminalOutputAndDeduplicates() {
+        val events = listOf(
+            """{"type":"response.web_search_call.completed","item_id":"ws_1"}""",
+            """{"type":"response.output_item.done","item":{"type":"web_search_call","status":"completed","id":"ws_1"}}""",
+            """{"type":"response.output_text.annotation.added","annotation":{"type":"url_citation","url":"https://example.org/fact","title":"Fact"}}""",
+            """{"type":"response.output_text.delta","delta":"Checked"}""",
+            """{"type":"response.completed","response":{"status":"completed"}}"""
+        ).joinToString("") { "data: $it\n\n" }
+        val result = PlanProtocol.readDetailedResponse(events.reader().buffered())
+        assertTrue(result.searched)
+        assertEquals(1, result.searchCalls)
+        assertEquals("https://example.org/fact", result.sources.single().url)
     }
     @Test fun onlyVisibleModels() {
         val models=PlanProtocol.models(JSONObject("""{"models":[{"slug":"good","display_name":"Good","visibility":"list"},{"slug":"hidden","display_name":"Hidden","visibility":"hidden"}]}"""))
