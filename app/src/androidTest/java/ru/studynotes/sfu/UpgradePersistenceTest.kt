@@ -24,7 +24,10 @@ class UpgradePersistenceTest {
         assertEquals(HomeworkBindingMode.MANUAL, repo.homeworks.single().bindingMode)
         assertTrue(repo.homeworks.single().important)
         assertTrue(repo.homeworks.single().completed)
-        assertEquals("legacy final", repo.notes.single().finalText)
+        assertEquals("legacy final\nпрост-\nранства\nx +\n   2 = 5", repo.notes.single().finalText)
+        assertEquals(2, repo.notes.single().manualSubgroup)
+        assertTrue(repo.notesForSubgroup(2).any { it.id == "legacy-note" })
+        assertFalse(repo.notesForSubgroup(1).any { it.id == "legacy-note" })
         assertEquals("legacy draft", repo.notes.single().draftText)
         assertEquals("legacy lesson note", repo.lessonNotes["legacy-1"])
         assertEquals(123L, repo.localOpenAiInputTokens)
@@ -53,12 +56,17 @@ class UpgradePersistenceTest {
         assertEquals(repo.homeworks, reopened.homeworks)
         assertEquals(repo.notes, reopened.notes)
         // New field is absent from legacy state; opt-in metadata survives a save/reopen.
-        assertEquals("contextual", reopened.notes.single().ocrMode)
+        assertEquals("chatgpt_plan", reopened.notes.single().ocrMode)
         assertEquals(OcrDiagnostics("legacy-ocr", "https://example.test", "gpt-5.2", "skipped_after_retry", "no_eligible_fragment", false, 48), reopened.notes.single().ocrDiagnostics)
         assertNull(reopened.notes.single().scientificVerification)
         assertEquals("legacy history", reopened.notes.single().ocrHistory.single().text)
         assertEquals("legacy-history-id", reopened.notes.single().ocrHistory.single().id)
         val oldNote = reopened.notes.single()
+        // A newly formatted OCR result must never replace a previously saved final.
+        assertEquals(OcrReplacementOutcome.REJECTED, reopened.acceptPlanDraftIfUnchanged(oldNote,
+            "legacy final пространства x + 2 = 5", emptyList(), emptyList(), "test", 1))
+        assertEquals(oldNote, AppRepository(ctx).noteById(oldNote.id))
+        assertArrayEquals(photoBytes, photo.readBytes())
         val draft = "A Fe B"
         val proof = ScientificVerification("applied", oldNote.imagePaths.single(), 2, 4,
             "Fe", listOf(ScientificSource("Reference", "https://openstax.org/books/chemistry-2e")))

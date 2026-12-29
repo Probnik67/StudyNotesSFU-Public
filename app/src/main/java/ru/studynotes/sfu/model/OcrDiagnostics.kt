@@ -70,6 +70,9 @@ data class OcrDiagnostics(
             else appendLine("Данные о токенах не получены.")
             appendLine("Сверка: ${if (plan.fullReview) "полная" else "отмеченные места"} · ${plan.recheckedPages} стр. · статус: ${plan.reviewStatus}")
             appendLine("Заменено фрагментов: ${plan.textEdits}; уточнено отметок: ${plan.resolvedMarkers}; осталось: ${plan.remainingMarkers}; сомнительных мест: ${plan.unresolved}")
+            plan.layoutJoins?.let {
+                appendLine("Объединено переносов строк: $it · слов: ${plan.wordJoins ?: 0} · формул: ${plan.formulaJoins ?: 0}")
+            }
             appendLine("Научная проверка: ${plan.scienceStatus} · подсказки для ${plan.scienceUsedPages} стр.")
             appendLine("Веб-вызовы: ${plan.searchCalls?.toString() ?: "не сообщено"} · ссылки: ${plan.citationCount?.toString() ?: "не сообщено"}")
             if (plan.scienceError.isNotBlank()) appendLine("Ошибка научной проверки: ${plan.scienceError}")
@@ -208,7 +211,8 @@ data class PlanOcrDetails(
     val fullReview: Boolean = false, val textEdits: Int = 0, val unresolved: Int = 0,
     val searchCalls: Int? = null, val citationCount: Int? = null, val scienceError: String = "",
     val scienceUsedPages: Int = 0, val changes: List<PlanReviewChange> = emptyList(),
-    val reviewWarnings: List<String> = emptyList()
+    val reviewWarnings: List<String> = emptyList(),
+    val layoutJoins: Int? = null, val wordJoins: Int? = null, val formulaJoins: Int? = null
 ) {
     fun copyScienceReport(): String = buildString {
         appendLine("Научные подсказки (не доказательство содержания рукописи)")
@@ -231,6 +235,11 @@ data class PlanOcrDetails(
         .put("fullReview", fullReview).put("textEdits", textEdits).put("unresolved", unresolved)
         .put("scienceUsedPages", scienceUsedPages).put("scienceError", scienceError)
         .put("reviewWarnings", JSONArray(reviewWarnings.take(30)))
+        .apply {
+            layoutJoins?.let { put("layoutJoins", it) }
+            wordJoins?.let { put("wordJoins", it) }
+            formulaJoins?.let { put("formulaJoins", it) }
+        }
         .apply { searchCalls?.let { put("searchCalls", it) }; citationCount?.let { put("citationCount", it) } }
         .put("changes", JSONArray().apply {
             changes.take(30).forEach {
@@ -267,7 +276,9 @@ data class PlanOcrDetails(
                         PlanReviewChange(page, line, old.take(180), new.take(200)) else null
                 }, (0 until minOf(warnings.length(),30)).mapNotNull { i ->
                     warnings.optString(i).take(280).takeIf { it.isNotBlank() }
-                })
+                }, o.optInt("layoutJoins",-1).takeIf { it >= 0 },
+                o.optInt("wordJoins",-1).takeIf { it >= 0 },
+                o.optInt("formulaJoins",-1).takeIf { it >= 0 })
         }
     }
 }

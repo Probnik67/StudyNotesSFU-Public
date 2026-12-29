@@ -2617,7 +2617,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
     var note by remember(noteId) { mutableStateOf(initialNote) }
     var field by remember(note.id) {
         val raw = note.finalText.ifBlank { note.draftText }
-        mutableStateOf(TextFieldValue(if (note.ocrMode in setOf("contextual", "chatgpt_plan")) raw else repairPhysicalWordBreaks(raw)))
+        mutableStateOf(TextFieldValue(if (note.finalText.isNotBlank() || note.ocrMode in setOf("contextual", "chatgpt_plan")) raw else repairPhysicalWordBreaks(raw)))
     }
     var sourceAnchors by remember(note.id) { mutableStateOf(note.sourceAnchors) }
     var uncertain by remember(note.id) {
@@ -2908,6 +2908,12 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         }
                     }
                     chosenVersion?.let { version ->
+                        // Keep the selected text export above long diagnostic/science reports.
+                        OutlinedButton(onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Конспект", singleNoteExport(note.subject, note.date, version.text)))
+                            android.widget.Toast.makeText(context, "Конспект выбранной версии скопирован", android.widget.Toast.LENGTH_SHORT).show()
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Копировать конспект") }
                         version.warnings.forEach { warning ->
                             Text(warning, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                         }
@@ -2927,11 +2933,6 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         }
                         if (version.imagePaths != note.imagePaths)
                             Text("Состав или порядок фотографий изменился. Текст можно копировать, но нельзя восстановить вместе с прежней разметкой.", fontSize = 12.sp)
-                        TextButton(onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("Версия черновика", version.text))
-                            message = "Версия скопирована"
-                        }) { Text("Копировать версию") }
                         TextButton(onClick = {
                             formulaPreviewText = version.text
                             formulaPreviewFromHistory = true
@@ -3004,7 +3005,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                     if (repository.updateChannel == "test" && !isFinal) {
                         IconButton(onClick = {
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("Текущий черновик", field.text))
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Конспект", singleNoteExport(note.subject, note.date, field.text)))
                             message = "Черновик скопирован"
                         }, enabled = !reanalyzing && field.text.isNotBlank()) {
                             Icon(Icons.Default.ContentCopy, "Копировать текущий черновик")
@@ -3120,7 +3121,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                 value = field,
                 readOnly = reanalyzing,
                 onValueChange = { nv ->
-                    val repaired = if (note.ocrMode in setOf("contextual", "chatgpt_plan")) nv.text else repairPhysicalWordBreaks(nv.text)
+                    val repaired = if (isFinal || note.ocrMode in setOf("contextual", "chatgpt_plan")) nv.text else repairPhysicalWordBreaks(nv.text)
                     val selection = nv.selection.start.coerceAtMost(repaired.length)
                     val fixedValue = if (repaired == nv.text) nv else TextFieldValue(repaired, androidx.compose.ui.text.TextRange(selection))
                     val newAnchors = adjustSourceAnchors(field.text, fixedValue.text, sourceAnchors)
@@ -3142,7 +3143,8 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                     repository.saveEditedDraft(noteId, field.text, uncertain, sourceAnchors, scientificVerification)
                     note = repository.noteById(noteId)!!
                     message = "Черновик сохранён"
-                }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), enabled = !reanalyzing && !syncingFinal) { Text("Сохранить") }
+                }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), enabled = !reanalyzing && !syncingFinal,
+                    contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Сохранить", fontSize = 12.sp) }
                 Button(onClick = {
                     repository.makeFinal(noteId, field.text)
                     note = repository.noteById(noteId)!!
@@ -3172,7 +3174,18 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         }
                         syncingFinal = false
                     }
-                }, enabled = !syncingFinal && !reanalyzing, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(if (syncingFinal) "Сохранение..." else "Чистовик") }
+                }, enabled = !syncingFinal && !reanalyzing, modifier = Modifier.weight(1f).heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text(if (syncingFinal) "Сохранение..." else "Чистовик", fontSize = 12.sp)
+                }
+                OutlinedButton(onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Конспект", singleNoteExport(note.subject, note.date, field.text)))
+                    message = "Конспект скопирован"
+                }, enabled = !reanalyzing && field.text.isNotBlank(),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("copy-current-note"),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
+                    Text("Копировать\nконспект", fontSize = 11.sp, textAlign = TextAlign.Center)
+                }
             }
             if (isFinal) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3181,7 +3194,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("Конспекты: ${note.subject}", export))
                         message = "Все чистовики предмета скопированы."
-                    }, Modifier.weight(1f)) { Icon(Icons.Default.ContentCopy, null); Spacer(Modifier.width(4.dp)); Text("Копировать", fontSize = 11.sp) }
+                    }, Modifier.weight(1f)) { Icon(Icons.Default.ContentCopy, null); Spacer(Modifier.width(4.dp)); Text("Все чистовики", fontSize = 11.sp) }
                     OutlinedButton(onClick = {
                         val export = buildSubjectExport(repository, note.subject)
                         val send = Intent(Intent.ACTION_SEND).apply {
@@ -3190,7 +3203,7 @@ internal fun EditorScreen(repository: AppRepository, noteId: String, onBack: () 
                             putExtra(Intent.EXTRA_TEXT, export)
                         }
                         context.startActivity(Intent.createChooser(send, "Передать конспекты"))
-                    }, Modifier.weight(1f)) { Icon(Icons.Default.Share, null); Spacer(Modifier.width(4.dp)); Text("Поделиться", fontSize = 11.sp) }
+                    }, Modifier.weight(1f)) { Icon(Icons.Default.Share, null); Spacer(Modifier.width(4.dp)); Text("Поделиться всеми", fontSize = 11.sp) }
                 }
             }
           }

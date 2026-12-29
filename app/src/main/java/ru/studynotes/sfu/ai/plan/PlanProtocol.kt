@@ -231,7 +231,8 @@ internal object PlanProtocol {
     }
 
     data class TextEdit(val line: Int, val old: String, val newText: String)
-    data class FullReview(val text: String, val edits: List<TextEdit>, val unresolved: List<String>)
+    data class FullReview(val text: String, val edits: List<TextEdit>, val unresolved: List<String>,
+                          val layoutJoins: List<OcrLayout.Join>? = null)
 
     /** The model checks every line. Only unique literal, bounded substitutions survive.
      * Invalid, overlapping or ambiguous edits reject the complete review, keeping the first reading.
@@ -276,7 +277,8 @@ internal object PlanProtocol {
         val unresolved = (0 until minOf(warnings.length(),40)).mapNotNull { i ->
             (warnings.opt(i) as? String)?.trim()?.take(250)?.takeIf { it.isNotBlank() }
         }
-        return FullReview(lines.joinToString("\n"), accepted, unresolved)
+        val audited = lines.joinToString("\n")
+        return FullReview(audited, accepted, unresolved, OcrLayout.parseJoins(audited, root.optJSONArray("joins")))
     }
 
     /** Consume SSE until the documented successful terminal event; never accept partial output. */

@@ -259,6 +259,9 @@ internal fun PlanOcrDetailsPanel(details: PlanOcrDetails) {
             if (details.reportedRequests < details.requests) " (частичные данные)" else "", fontSize = 12.sp)
     } else Text("Данные о токенах не получены.", fontSize = 12.sp)
     Text("Процент лимита смотри в настройках использования ChatGPT; токены не равны процентам.", fontSize = 11.sp)
+    details.layoutJoins?.let {
+        Text("Объединено переносов: $it · слов: ${details.wordJoins ?: 0} · формул: ${details.formulaJoins ?: 0}", fontSize = 12.sp)
+    }
     if (details.fullReview) {
         Text("Полная сверка: ${details.recheckedPages} стр. · замен фрагментов: ${details.textEdits} · осталось маркеров: ${details.remainingMarkers}", fontSize = 12.sp)
         if (details.unresolved > 0) {
