@@ -24,7 +24,7 @@ class UpgradePersistenceTest {
         assertEquals(HomeworkBindingMode.MANUAL, repo.homeworks.single().bindingMode)
         assertTrue(repo.homeworks.single().important)
         assertTrue(repo.homeworks.single().completed)
-        assertEquals("legacy final\nпрост-\nранства\nx +\n   2 = 5", repo.notes.single().finalText)
+        assertEquals("legacy final\nпрост-\nранства\nx +\n   2 = 5\n2x²+5x-\n-3x+7=0", repo.notes.single().finalText)
         assertEquals(2, repo.notes.single().manualSubgroup)
         assertTrue(repo.notesForSubgroup(2).any { it.id == "legacy-note" })
         assertFalse(repo.notesForSubgroup(1).any { it.id == "legacy-note" })

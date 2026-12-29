@@ -84,4 +84,48 @@ class OcrLayoutTest {
         // The text edit is still accepted if layout metadata is unusable.
         assertEquals("верно прост-\nранства", PlanProtocol.applyFullReview(page, answer.put("joins","bad").toString())!!.text)
     }
+    private fun repeated(left: String, right: String, basis: String = "visual_wrap") =
+        join(left,right,"formula_repeat").put("basis",basis)
+
+    @Test fun repeatedOperatorRequiresFullPhotoConfirmationAndKeepsOneExactSign() {
+        val page = "2x²+5x-\n-3x+7=0"
+        val proposals = OcrLayout.parseJoins(page,JSONArray().put(repeated("2x²+5x-","-3x+7=0")))!!
+        assertEquals(page,OcrLayout.format(page,proposals).text)
+        val audit = PlanProtocol.applyFullReview(page,JSONObject().put("edits",JSONArray())
+            .put("joins",JSONArray().put(repeated("2x²+5x-","-3x+7=0"))).toString())!!
+        val result = OcrLayout.format(audit.text,audit.layoutJoins!!,allowRepeatedOperators=true)
+        assertEquals("2x²+5x-3x+7=0",result.text)
+        assertEquals(1,result.formulas)
+        assertEquals(1,result.repeatedOperators)
+        val spaced = "x² + 2x +\n+ 3 = 0"
+        val spacedResult = OcrLayout.format(spaced,OcrLayout.parseJoins(spaced,JSONArray()
+            .put(repeated("x² + 2x +","+ 3 = 0")))!!,allowRepeatedOperators=true)
+        assertEquals("x² + 2x + 3 = 0",spacedResult.text)
+        for (op in listOf("*","/","=","×","÷","−")) {
+            val left = "2x+5x$op"
+            val right = "${op}3"
+            val source = "$left\n$right"
+            val joins = OcrLayout.parseJoins(source,JSONArray().put(repeated(left,right)))!!
+            assertEquals("${left}3", OcrLayout.format(source,joins,allowRepeatedOperators=true).text)
+        }
+    }
+
+    @Test fun ambiguousOrDifferentOperatorsAreNotRemoved() {
+        val pairs = listOf("x-" to "-y","a+2-" to "-(-b)","2x-" to "+3x",
+            "x = 2 =" to "= 4","2x++" to "+3=0","2x+" to "+-3=0",
+            "первое слово -" to "- второе слово", "2x + |" to "| + 2")
+        for ((left,right) in pairs) {
+            val page = "$left\n$right"
+            val proposals = OcrLayout.parseJoins(page,JSONArray().put(repeated(left,right)))!!
+            val result = OcrLayout.format(page,proposals,allowRepeatedOperators=true)
+            assertEquals(page,result.text)
+            assertEquals(0,result.repeatedOperators)
+        }
+        val page = "2x²+5x-\n-3x+7=0"
+        assertEquals(page,OcrLayout.format(page,OcrLayout.parseJoins(page,JSONArray()
+            .put(repeated("2x²+5x-","-3x+7=0","science")))!!,allowRepeatedOperators=true).text)
+        assertEquals(page,OcrLayout.format(page,OcrLayout.parseJoins(page,JSONArray()
+            .put(join("2x²+5x-","-3x+7=0","formula_repeat")))!!,allowRepeatedOperators=true).text)
+    }
+
 }

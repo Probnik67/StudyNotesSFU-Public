@@ -261,6 +261,7 @@ internal fun PlanOcrDetailsPanel(details: PlanOcrDetails) {
     Text("Процент лимита смотри в настройках использования ChatGPT; токены не равны процентам.", fontSize = 11.sp)
     details.layoutJoins?.let {
         Text("Объединено переносов: $it · слов: ${details.wordJoins ?: 0} · формул: ${details.formulaJoins ?: 0}", fontSize = 12.sp)
+        details.repeatedOperatorJoins?.let { count -> Text("Подтверждённых повторов знака при переносе: $count", fontSize = 12.sp) }
     }
     if (details.fullReview) {
         Text("Полная сверка: ${details.recheckedPages} стр. · замен фрагментов: ${details.textEdits} · осталось маркеров: ${details.remainingMarkers}", fontSize = 12.sp)

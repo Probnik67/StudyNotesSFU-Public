@@ -68,16 +68,19 @@ class OcrDiagnosticsTest {
             recheckedPages=1, resolvedMarkers=2, remainingMarkers=1, scienceStatus="sources",
             scienceText="Report", sources=listOf(PlanSource("Source", "https://example.org")),
             fullReview=true, textEdits=1, unresolved=1, searchCalls=1, citationCount=1, scienceUsedPages=1,
-            layoutJoins=5, wordJoins=2, formulaJoins=1,
+            layoutJoins=5, wordJoins=2, formulaJoins=1, repeatedOperatorJoins=1,
             changes=listOf(PlanReviewChange(1,2,"old","new")))
         val diagnostics = OcrDiagnostics("op", "https://api.openai.com/v1", "m", "", "", null, 2, planDetails=details)
         val restored = OcrDiagnostics.fromJson(diagnostics.toJson())!!
         assertEquals(details, restored.planDetails)
-        val legacyDetails = details.toJson().apply { remove("layoutJoins"); remove("wordJoins"); remove("formulaJoins") }
+        val legacyDetails = details.toJson().apply { remove("layoutJoins"); remove("wordJoins"); remove("formulaJoins"); remove("repeatedOperatorJoins") }
         val legacy = PlanOcrDetails.fromJson(legacyDetails)!!
         assertNull(legacy.layoutJoins)
+        assertNull(legacy.repeatedOperatorJoins)
+        assertFalse(legacy.toJson().has("repeatedOperatorJoins"))
         assertFalse(legacy.toJson().has("layoutJoins"))
-        assertTrue(diagnostics.copySummary("0.8.79", "chatgpt_plan").contains("Объединено переносов строк: 5"))
+        assertTrue(diagnostics.copySummary("0.8.80", "chatgpt_plan").contains("Объединено переносов строк: 5"))
+        assertTrue(diagnostics.copySummary("0.8.80", "chatgpt_plan").contains("Подтверждённых повторов математического знака при переносе: 1"))
         assertNull(restored.usage)
         assertNull(OcrDiagnostics.fromJson(diagnostics.toJson().apply { remove("planDetails") })!!.planDetails)
     }

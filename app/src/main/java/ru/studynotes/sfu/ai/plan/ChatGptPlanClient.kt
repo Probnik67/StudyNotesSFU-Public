@@ -61,7 +61,8 @@ internal class ChatGptPlanClient(context: Context) {
 space — обычное продолжение предложения или того же абзаца, соединить пробелом;
 word — одно слово было разбито переносным дефисом, убрать дефис и перевод строки (прост-/ранства → пространства, од-/нозначно → однозначно);
 hyphen — одно слово с настоящим дефисом, убрать только перевод строки (физико-/химический → физико-химический; вещ-ва сохраняется);
-formula — именно перенос продолжающегося выражения, уравнения или реакции из-за нехватки места, когда на конце первой или в начале второй строки стоит +, -, −, *, ×, /, ÷, = или другой знак операции. Соединить пробелом, не изменяя знаков, цифр, индексов, коэффициентов и других символов. Например, x² + на конце и 2x = 5 на следующей строке — одна формула; x² на конце и + 2x = 5 на следующей — тоже. Самостоятельная строка формулы, отдельный шаг решения или цепочки равенств, новая формула, система, матрица, дробь, схема, подписи, многострочная структурная формула, заголовок, новый абзац и отдельный пункт списка должны сохранить перевод строки. Не считай каждый знак = в начале строки продолжением: учитывай смысл, расположение и отступ на фото. Если на обеих сторонах переноса по знаку или есть сомнение, не объединяй. Не объединяй разные страницы, зачёркнутые или неразборчивые фрагменты. Не исправляй содержание, орфографию или научные ошибки ради форматирования. Не добавляй слова или операции.
+formula — именно перенос продолжающегося выражения, уравнения или реакции из-за нехватки места, когда на конце первой или в начале второй строки стоит +, -, −, *, ×, /, ÷, = или другой знак операции. Соединить пробелом, не изменяя знаков, цифр, индексов, коэффициентов и других символов. Например, x² + на конце и 2x = 5 на следующей строке — одна формула; x² на конце и + 2x = 5 на следующей — тоже. Самостоятельная строка формулы, отдельный шаг решения или цепочки равенств, новая формула, система, матрица, дробь, схема, подписи, многострочная структурная формула, заголовок, новый абзац и отдельный пункт списка должны сохранить перевод строки. Не считай каждый знак = в начале строки продолжением: учитывай смысл, расположение и отступ на фото.
+formula_repeat — только если на конце первой строки и в начале второй стоит в точности одинаковый математический знак (+, -, −, *, ×, /, ÷, = и т. п.) и по фото, записи и контексту однозначно видно, что автор повторил его исключительно по школьному правилу переноса НЕВМЕСТИВШЕЙСЯ формулы. Тогда соединить строки, сохранив один экземпляр оператора. Пример: физические строки «2x²+5x-» и «-3x+7=0» образуют одно выражение «2x²+5x-3x+7=0» только если это именно повтор при переносе. Верни специальный элемент {"left":"2x²+5x-","right":"-3x+7=0","kind":"formula_repeat","basis":"visual_wrap"}. Не путай с двумя настоящими операторами, унарным минусом или плюсом, отдельным шагом равенства, математической записью a-(-b), списком или обозначением заряда. Если знаки различаются, есть два реальных знака или нельзя уверенно определить их роль, НЕ объединяй. Удаление дубликата выполняется только после полной визуальной сверки фотографии, по твоему явному подтверждению; один лишь научный контекст не основание. Не объединяй разные страницы, зачёркнутые или неразборчивые фрагменты. Не исправляй содержание, орфографию или научные ошибки ради форматирования. Не добавляй слова или операции.
 Пример joins: [{"left":"очень малом объеме прост-","right":"ранства","kind":"word"},{"left":"физико-","right":"химический","kind":"hyphen"},{"left":"0,01 мл.","right":"раствора","kind":"space"},{"left":"x² +","right":"2x = 5","kind":"formula"}]. Если безопасных объединений нет, joins пуст. Каждый элемент относится ровно к одному переводу строки. Не ставь спецметки в текст; joins — отдельные данные."""
         private val PROMPT = """Ты дословно переписываешь рукописный конспект на русском языке. 
 Не отвечай на вопросы из конспекта, не исправляй научные ошибки автора и не дополняй текст по знаниям. Прочитай ВСЮ страницу от верхней до нижней записи, включая мелкие приписки, дату, подписи и последний ряд. 
@@ -346,6 +347,7 @@ $LAYOUT_RULES
         val coroutine = currentCoroutineContext()
         val pages = mutableListOf<String>()
         val layoutJoins = mutableListOf<List<OcrLayout.Join>>()
+        val verifiedLayoutPages = mutableSetOf<Int>()
         var details = PlanOcrDetails(scienceStatus = if (science) "pending" else "not_requested", fullReview = review)
         suspend fun progress(message: String) = withContext(Dispatchers.Main) { onProgress(message) }
         fun call(prompt: String, image: String? = null, web: Boolean = false): PlanProtocol.Response {
@@ -364,7 +366,9 @@ $LAYOUT_RULES
             val reading = OcrLayout.readPrimary(call(PROMPT, photoDataUrl(path)).text)
                 ?: throw PlanException("Модель вернула неполный формат распознавания. Исходный конспект не изменён.")
             pages.add(reading.text)
-            layoutJoins.add(reading.joins)
+            // A repeated operator may be deleted only when the full photo audit
+            // explicitly confirms it. If the audit is disabled/fails, keep both signs.
+            layoutJoins.add(reading.joins.filterNot { it.kind == "formula_repeat" })
         }
         // Science runs before the visual audit so verified sources can help disambiguate handwriting.
         // No scientific correction is applied directly to the draft.
@@ -430,7 +434,7 @@ $numbered""", photoDataUrl(note.imagePaths[i]))
                         continue
                     }
                     pages[i] = audited.text
-                    audited.layoutJoins?.let { layoutJoins[i] = it }
+                    audited.layoutJoins?.let { layoutJoins[i] = it; verifiedLayoutPages.add(i) }
                     val resolved = (PlanProtocol.unreadable.findAll(page).count() -
                         PlanProtocol.unreadable.findAll(audited.text).count()).coerceAtLeast(0)
                     val edits = audited.edits.map { PlanReviewChange(i+1, it.line, it.old, it.newText) }
@@ -449,10 +453,11 @@ $numbered""", photoDataUrl(note.imagePaths[i]))
         // Format only this fresh OCR output, never a saved draft/final. Keep the
         // physical line numbers intact until audit finishes; offsets are computed anew.
         val text = StringBuilder(); val links = mutableListOf<PageLink>()
-        var joined = 0; var joinedWords = 0; var joinedFormulas = 0
+        var joined = 0; var joinedWords = 0; var joinedFormulas = 0; var repeatedOperators = 0
         for ((i, page) in pages.withIndex()) {
-            val formatted = OcrLayout.format(page, layoutJoins[i])
+            val formatted = OcrLayout.format(page, layoutJoins[i], allowRepeatedOperators = i in verifiedLayoutPages)
             joined += formatted.joins; joinedWords += formatted.words; joinedFormulas += formatted.formulas
+            repeatedOperators += formatted.repeatedOperators
             if (text.isNotEmpty()) text.append("\n\n")
             val start = text.length; text.append(formatted.text); links.add(PageLink(note.imagePaths[i], start, text.length))
         }
@@ -460,7 +465,7 @@ $numbered""", photoDataUrl(note.imagePaths[i]))
         val uncertain = PlanProtocol.unreadable.findAll(result)
             .map { UncertainRange(it.range.first, it.range.last+1) }.toList()
         details = details.copy(remainingMarkers = uncertain.size, layoutJoins = joined,
-            wordJoins = joinedWords, formulaJoins = joinedFormulas)
+            wordJoins = joinedWords, formulaJoins = joinedFormulas, repeatedOperatorJoins = repeatedOperators)
         PlanDraft(result, uncertain, links, model, details)
     }
 

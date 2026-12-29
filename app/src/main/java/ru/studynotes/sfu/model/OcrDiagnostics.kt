@@ -72,6 +72,7 @@ data class OcrDiagnostics(
             appendLine("Заменено фрагментов: ${plan.textEdits}; уточнено отметок: ${plan.resolvedMarkers}; осталось: ${plan.remainingMarkers}; сомнительных мест: ${plan.unresolved}")
             plan.layoutJoins?.let {
                 appendLine("Объединено переносов строк: $it · слов: ${plan.wordJoins ?: 0} · формул: ${plan.formulaJoins ?: 0}")
+                plan.repeatedOperatorJoins?.let { count -> appendLine("Подтверждённых повторов математического знака при переносе: $count") }
             }
             appendLine("Научная проверка: ${plan.scienceStatus} · подсказки для ${plan.scienceUsedPages} стр.")
             appendLine("Веб-вызовы: ${plan.searchCalls?.toString() ?: "не сообщено"} · ссылки: ${plan.citationCount?.toString() ?: "не сообщено"}")
@@ -212,7 +213,8 @@ data class PlanOcrDetails(
     val searchCalls: Int? = null, val citationCount: Int? = null, val scienceError: String = "",
     val scienceUsedPages: Int = 0, val changes: List<PlanReviewChange> = emptyList(),
     val reviewWarnings: List<String> = emptyList(),
-    val layoutJoins: Int? = null, val wordJoins: Int? = null, val formulaJoins: Int? = null
+    val layoutJoins: Int? = null, val wordJoins: Int? = null, val formulaJoins: Int? = null,
+    val repeatedOperatorJoins: Int? = null
 ) {
     fun copyScienceReport(): String = buildString {
         appendLine("Научные подсказки (не доказательство содержания рукописи)")
@@ -239,6 +241,7 @@ data class PlanOcrDetails(
             layoutJoins?.let { put("layoutJoins", it) }
             wordJoins?.let { put("wordJoins", it) }
             formulaJoins?.let { put("formulaJoins", it) }
+            repeatedOperatorJoins?.let { put("repeatedOperatorJoins", it) }
         }
         .apply { searchCalls?.let { put("searchCalls", it) }; citationCount?.let { put("citationCount", it) } }
         .put("changes", JSONArray().apply {
@@ -278,7 +281,8 @@ data class PlanOcrDetails(
                     warnings.optString(i).take(280).takeIf { it.isNotBlank() }
                 }, o.optInt("layoutJoins",-1).takeIf { it >= 0 },
                 o.optInt("wordJoins",-1).takeIf { it >= 0 },
-                o.optInt("formulaJoins",-1).takeIf { it >= 0 })
+                o.optInt("formulaJoins",-1).takeIf { it >= 0 },
+                o.optInt("repeatedOperatorJoins",-1).takeIf { it >= 0 })
         }
     }
 }
