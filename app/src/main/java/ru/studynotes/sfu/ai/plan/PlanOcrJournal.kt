@@ -18,20 +18,41 @@ internal class PlanOcrJournal(
     var requests: Int = 0, var reportedRequests: Int = 0,
     var inputTokens: Long = 0, var outputTokens: Long = 0,
     var lastError: String = "",
-    private val completed: MutableMap<String, PlanProtocol.Response> = linkedMapOf()
+    private val completed: MutableMap<String, PlanProtocol.Response> = linkedMapOf(),
+    private val skippedAudits: MutableSet<Int> = linkedSetOf(),
+    private val compactAudits: MutableSet<Int> = linkedSetOf()
 ) {
     fun cached(stage: String): PlanProtocol.Response? = completed[stage]
     fun primaryCount(): Int = (1..totalPages).count { cached("primary:$it") != null }
     fun auditCount(): Int = (1..totalPages).count { cached("audit:$it") != null }
+    fun skippedAuditPages(): List<Int> = skippedAudits.sorted()
+    fun compactAuditPages(): List<Int> = compactAudits.sorted()
+    fun isAuditSkipped(page: Int): Boolean = page in skippedAudits
+    /** The v0.8.81 checkpoint records the exact failed stage in the safe diagnostic. */
+    fun failedAuditPage(): Int? {
+        if (!review || primaryCount() != totalPages) return null
+        val match = Regex("""^Полная сверка · стр\. (\d+)/(\d+)(?:\.| ·)""").find(lastError) ?: return null
+        val page = match.groupValues[1].toIntOrNull() ?: return null
+        return page.takeIf { match.groupValues[2].toIntOrNull() == totalPages && it in 1..totalPages &&
+            cached("audit:$it") == null && !isAuditSkipped(it) }
+    }
+    fun skipFailedAudit(page: Int) {
+        require(failedAuditPage() == page)
+        skippedAudits.add(page)
+        lastError = ""
+    }
     fun remaining(): Int = totalPages - primaryCount() +
-        (if (review) totalPages - auditCount() else 0) +
+        (if (review) totalPages - auditCount() - skippedAudits.size else 0) +
         (if (science && cached("science") == null) 1 else 0)
 
     /** Count a deliberate attempt before sending. Never automatically replay failures.
      * Only complete, validated replies are reusable, including their original usage. */
     fun runStage(stage: String, save: () -> Unit, request: () -> PlanProtocol.Response,
-                 valid: (PlanProtocol.Response) -> Boolean): PlanProtocol.Response {
+                 valid: (PlanProtocol.Response) -> Boolean, compactAudit: Boolean = false): PlanProtocol.Response {
         cached(stage)?.let { return it }
+        val auditPage = if (stage.startsWith("audit:")) stage.substringAfter(':').toIntOrNull() else null
+        require(auditPage == null || !isAuditSkipped(auditPage))
+        if (compactAudit) require(auditPage != null && auditPage in 1..totalPages)
         requests++
         lastError = ""
         save()
@@ -43,7 +64,12 @@ internal class PlanOcrJournal(
             inputTokens += input
             outputTokens += output
         }
-        if (valid(reply)) completed[stage] = reply
+        if (valid(reply)) {
+            completed[stage] = reply
+            if (compactAudit) {
+                compactAudits.add(requireNotNull(auditPage))
+            }
+        }
         save()
         return reply
     }
@@ -53,6 +79,10 @@ internal class PlanOcrJournal(
         .put("totalPages", totalPages).put("id", id).put("requests", requests)
         .put("reportedRequests", reportedRequests).put("inputTokens", inputTokens).put("outputTokens", outputTokens)
         .put("lastError", lastError.take(2000))
+        .apply {
+            if (skippedAudits.isNotEmpty()) put("skippedAudits", JSONArray(skippedAuditPages()))
+            if (compactAudits.isNotEmpty()) put("compactAudits", JSONArray(compactAuditPages()))
+        }
         .put("completed", JSONObject().apply {
             completed.forEach { (key, response) ->
                 put(key, JSONObject().put("text", response.text)
@@ -100,7 +130,22 @@ internal class PlanOcrJournal(
                     entry.optLong("input", -1).takeIf { it >= 0 }, entry.optLong("output", -1).takeIf { it >= 0 },
                     entry.getBoolean("searched"), sources, entry.getInt("searchCalls"))
             }
-            return PlanOcrJournal(fingerprint, review, science, pages, id, requests, reported, input, output, root.optString("lastError").take(2000), completed)
+            fun auditSet(key: String, mustBeCompleted: Boolean): MutableSet<Int> {
+                val array = root.optJSONArray(key) ?: return linkedSetOf()
+                require(review && array.length() <= pages)
+                val result = linkedSetOf<Int>()
+                for (i in 0 until array.length()) {
+                    val page = array.getInt(i)
+                    require(page in 1..pages && completed.containsKey("audit:$page") == mustBeCompleted)
+                    result.add(page)
+                }
+                return result
+            }
+            val skipped = auditSet("skippedAudits", false)
+            val compact = auditSet("compactAudits", true)
+            require(skipped.intersect(compact).isEmpty())
+            return PlanOcrJournal(fingerprint, review, science, pages, id, requests, reported, input, output,
+                root.optString("lastError").take(2000), completed, skipped, compact)
         }
 
         /** Bind to the exact note, ordered photo bytes and account/model. No credentials in checkpoints. */
@@ -132,7 +177,8 @@ internal class PlanOcrJournal(
 }
 
 internal data class PlanResumeInfo(val review: Boolean, val science: Boolean, val primary: Int,
-                                   val total: Int, val audited: Int, val remaining: Int, val requests: Int, val lastError: String)
+                                   val total: Int, val audited: Int, val remaining: Int, val requests: Int, val lastError: String,
+                                   val failedAuditPage: Int?, val skippedAuditPages: List<Int>)
 
 internal class PlanOcrJournalStore(private val context: Context) {
     private fun file(noteId: String): AtomicFile {

@@ -188,14 +188,16 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
     var pending by remember { mutableStateOf<PlanResumeInfo?>(null) }
     var checkpointUnreadable by remember { mutableStateOf(false) }
     var restartConfirmation by remember { mutableStateOf(false) }
+    var skipPageConfirmation by remember { mutableStateOf<Int?>(null) }
 
-    fun runRecognition(finishPartial: Boolean = false) {
+    fun runRecognition(finishPartial: Boolean = false, compactAuditPage: Int? = null, skipAuditPage: Int? = null) {
         if (busy || checking || loading || checkpointUnreadable) return
         busy = true
         failure = ""
         scope.launch {
             try {
-                val result = client.recognize(note, review, science, finishPartial) { info = it }
+                val result = client.recognize(note, review, science, finishPartial,
+                    compactAuditPage = compactAuditPage, skipAuditPage = skipAuditPage) { info = it }
                 onResult(result)
                 // onResult persists the candidate through the existing guarded repository path.
                 // Keep the checkpoint until then, even if the screen is removed by recomposition.
@@ -250,6 +252,8 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
                         Text("Сохранённый прогресс: чтение ${saved.primary}/${saved.total} · сверка ${saved.audited}/${saved.total} · попыток: ${saved.requests}.",
                             fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         Text("Уже завершённые запросы не повторятся. Не меняй фото, их порядок, модель или аккаунт до завершения.", fontSize = 12.sp)
+                        if (saved.skippedAuditPages.isNotEmpty())
+                            Text("Сверка пропущена для страниц: ${saved.skippedAuditPages.joinToString(", ")}.", fontSize = 12.sp)
                     }
                     if (pending != null || checkpointUnreadable) {
                         TextButton(onClick = { restartConfirmation = true }, enabled = !busy && !checking) {
@@ -282,6 +286,18 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
                 if (!loading && account?.enabled == true && !account?.model.isNullOrBlank()) {
                     val remaining = pending?.remaining ?: (note.imagePaths.size * (if (review) 2 else 1) + (if (science) 1 else 0))
                     Text("Осталось до $remaining запросов модели, если все стадии доступны. Поиск может включать несколько обращений к источникам.", fontSize = 12.sp)
+                    pending?.failedAuditPage?.let { page ->
+                        if (!checkpointUnreadable) {
+                            OutlinedButton(onClick = { runRecognition(compactAuditPage = page) },
+                                enabled = !busy && !checking, modifier = Modifier.fillMaxWidth()) {
+                                Text("Повторить сверку стр. $page с компактным фото")
+                            }
+                            Text("Фото для этого запроса сжато сильнее; все строки и научные подсказки проверяются как раньше. Оригинал сохранён. Мелкие символы могут распознаваться хуже.", fontSize = 12.sp)
+                            TextButton(onClick = { skipPageConfirmation = page }, enabled = !busy && !checking) {
+                                Text("Пропустить только сверку стр. $page")
+                            }
+                        }
+                    }
                     if (pending?.let { it.primary == it.total && it.remaining > 0 } == true && !checkpointUnreadable) {
                         OutlinedButton(onClick = { runRecognition(finishPartial = true) }, enabled = !busy && !checking,
                             modifier = Modifier.fillMaxWidth()) { Text("Сохранить без оставшихся проверок") }
@@ -302,6 +318,18 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy && !checking) { Text(if (pending != null) "Закрыть" else "Отмена") } }
     )
+    skipPageConfirmation?.let { page ->
+        AlertDialog(
+            onDismissRequest = { skipPageConfirmation = null },
+            title = { Text("Пропустить сверку страницы $page?") },
+            text = { Text("Первичное чтение и фото этой страницы сохранятся. Другие страницы будут сверены, а пропуск будет отмечен в диагностике. Нового запроса для страницы $page не будет.") },
+            confirmButton = { TextButton(onClick = {
+                skipPageConfirmation = null
+                runRecognition(skipAuditPage = page)
+            }) { Text("Пропустить и продолжить") } },
+            dismissButton = { TextButton(onClick = { skipPageConfirmation = null }) { Text("Отмена") } }
+        )
+    }
     if (restartConfirmation) AlertDialog(
         onDismissRequest = { restartConfirmation = false },
         title = { Text("Начать распознавание заново?") },
@@ -342,8 +370,8 @@ internal fun PlanOcrDetailsPanel(details: PlanOcrDetails) {
         Text("Полная сверка: ${details.recheckedPages} стр. · замен фрагментов: ${details.textEdits} · осталось маркеров: ${details.remainingMarkers}", fontSize = 12.sp)
         if (details.unresolved > 0) {
             Text("Дополнительно отмечено сомнительных мест: ${details.unresolved}", fontSize = 12.sp)
-            details.reviewWarnings.take(8).forEach { Text(it, fontSize = 12.sp) }
         }
+        details.reviewWarnings.take(8).forEach { Text(it, fontSize = 12.sp) }
         if (details.scienceUsedPages > 0) Text("Научные подсказки переданы при сверке ${details.scienceUsedPages} стр.", fontSize = 12.sp)
         if (details.changes.isNotEmpty()) {
             Text("Принятые изменения (по мнению модели, подтверждены фото):", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)

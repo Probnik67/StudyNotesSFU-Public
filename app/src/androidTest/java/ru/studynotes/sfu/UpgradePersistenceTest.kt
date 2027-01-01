@@ -64,6 +64,56 @@ class UpgradePersistenceTest {
         val oldNote = reopened.notes.single()
         // A real atomic OCR checkpoint is separate from state.json and original photos.
         val checkpointStore = ru.studynotes.sfu.ai.plan.PlanOcrJournalStore(ctx)
+        val oldCheckpointFile = File(ctx.filesDir, "notes/legacy-note/.plan-ocr-checkpoint.json")
+        val oldCheckpointBytes = oldCheckpointFile.readBytes()
+        val stateBeforeLegacyRecovery = file.readBytes()
+        val legacyProgress = checkpointStore.read(oldNote.id)!!
+        assertEquals(5, legacyProgress.primaryCount())
+        assertEquals(2, legacyProgress.auditCount())
+        assertEquals(10, legacyProgress.requests)
+        assertEquals(3, legacyProgress.failedAuditPage())
+        assertEquals(3, legacyProgress.remaining())
+        assertEquals("primary:3", legacyProgress.cached("primary:3")!!.text)
+        assertArrayEquals(oldCheckpointBytes, oldCheckpointFile.readBytes())
+        // Skip exactly the failed audit, then finish the other two; keep the cached first reading.
+        legacyProgress.skipFailedAudit(3)
+        checkpointStore.write(oldNote.id, legacyProgress)
+        val resumed = checkpointStore.read(oldNote.id)!!
+        assertEquals(listOf(3), resumed.skippedAuditPages())
+        assertEquals(2, resumed.remaining())
+        for (page in 4..5) {
+            resumed.runStage("audit:$page", { checkpointStore.write(oldNote.id, resumed) },
+                { ru.studynotes.sfu.ai.plan.PlanProtocol.Response("audit:$page", 10, 5) }, { true })
+        }
+        assertEquals(4, resumed.auditCount())
+        assertEquals(0, resumed.remaining())
+        assertEquals(12, resumed.requests)
+        assertEquals("primary:3", resumed.cached("primary:3")!!.text)
+        checkpointStore.delete(oldNote.id, resumed.id)
+        assertNull(checkpointStore.read(oldNote.id))
+
+        // Actual JPEG encoder check, without modifying original bitmap or archived photos.
+        val synthetic = android.graphics.Bitmap.createBitmap(1200, 1600, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            val random = java.util.Random(81)
+            val row = IntArray(synthetic.width)
+            for (y in 0 until synthetic.height) {
+                for (x in row.indices) row[x] = random.nextInt() or 0xff000000.toInt()
+                synthetic.setPixels(row, 0, synthetic.width, 0, y, synthetic.width, 1)
+            }
+            val pixel = synthetic.getPixel(7, 9)
+            val ordinary = ru.studynotes.sfu.ai.plan.PlanPhotoEncoder.prepare(synthetic, false)
+            val compact = ru.studynotes.sfu.ai.plan.PlanPhotoEncoder.prepare(synthetic, true)
+            assertEquals(94, ordinary.quality)
+            assertTrue(compact.compact)
+            assertTrue(compact.jpeg.size < ordinary.jpeg.size)
+            assertEquals(ordinary.width, compact.width)
+            assertEquals(ordinary.height, compact.height)
+            assertEquals(pixel, synthetic.getPixel(7, 9))
+        } finally { synthetic.recycle() }
+
+        assertArrayEquals(stateBeforeLegacyRecovery, file.readBytes())
+        assertArrayEquals(photoBytes, photo.readBytes())
         val checkpoint = ru.studynotes.sfu.ai.plan.PlanOcrJournal("a".repeat(64), true, true, 5)
         val stateBeforeCheckpoint = file.readBytes()
         checkpoint.runStage("primary:1", { checkpointStore.write(oldNote.id, checkpoint) },

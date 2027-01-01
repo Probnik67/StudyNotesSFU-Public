@@ -100,4 +100,58 @@ class PlanOcrJournalTest {
         assertEquals(0, journal.primaryCount())
         assertEquals(1, journal.requests)
     }
+
+    private fun legacyFailure(): PlanOcrJournal {
+        val journal = PlanOcrJournal(key, true, true, 5)
+        val stages = (1..5).map { "primary:$it" } + listOf("science", "audit:1", "audit:2")
+        stages.forEach { stage -> journal.runStage(stage, {}, { response(stage) }, { true }) }
+        repeat(2) {
+            assertTrue(runCatching {
+                journal.runStage("audit:3", {}, { throw SocketTimeoutException("simulated") }, { true })
+            }.isFailure)
+        }
+        journal.lastError = "Полная сверка · стр. 3/5. EOF: соединение прервано · этап: ожидание HTTP-заголовков · 112 с"
+        // This is the exact schema of the v0.8.81 checkpoint.
+        return PlanOcrJournal.fromJson(JSONObject(journal.toJson().toString()))
+    }
+
+    @Test fun legacyCheckpointSupportsSelectiveSkipAndReplaysOtherCompletedRequests() {
+        var journal = legacyFailure()
+        assertEquals(5, journal.primaryCount())
+        assertEquals(2, journal.auditCount())
+        assertEquals(10, journal.requests)
+        assertEquals(3, journal.remaining())
+        assertEquals(3, journal.failedAuditPage())
+        assertTrue(runCatching { journal.skipFailedAudit(4) }.isFailure)
+        journal.skipFailedAudit(3)
+        journal = PlanOcrJournal.fromJson(journal.toJson())
+        assertEquals(listOf(3), journal.skippedAuditPages())
+        assertEquals(2, journal.remaining())
+        assertNull(journal.failedAuditPage())
+        assertTrue(runCatching { journal.runStage("audit:3", {}, { error("must not send") }, { true }) }.isFailure)
+        val sent = mutableListOf<String>()
+        val stages = (1..5).map { "primary:$it" } + "science" + (1..5).filterNot(journal::isAuditSkipped).map { "audit:$it" }
+        stages.forEach { stage -> journal.runStage(stage, {}, { sent.add(stage); response(stage) }, { true }) }
+        assertEquals(listOf("audit:4", "audit:5"), sent)
+        assertEquals(4, journal.auditCount())
+        assertEquals(0, journal.remaining())
+        assertEquals("primary:3", journal.cached("primary:3")?.text)
+        assertEquals(12, journal.requests)
+    }
+
+    @Test fun compactRetryIsOnlyRecordedForValidatedResponseOfSelectedPage() {
+        var journal = legacyFailure()
+        journal.runStage("audit:3", {}, { response("invalid") }, { false }, compactAudit = true)
+        assertTrue(journal.compactAuditPages().isEmpty())
+        journal.runStage("audit:3", {}, { response("valid") }, { true }, compactAudit = true)
+        journal = PlanOcrJournal.fromJson(journal.toJson())
+        assertEquals(listOf(3), journal.compactAuditPages())
+        assertEquals("valid", journal.cached("audit:3")?.text)
+        assertEquals(2, journal.remaining())
+        assertEquals(12, journal.requests)
+        journal.runStage("audit:3", {}, { error("cached response must be reused") }, { true })
+        assertEquals(12, journal.requests)
+        assertEquals(5, journal.primaryCount())
+    }
+
 }
