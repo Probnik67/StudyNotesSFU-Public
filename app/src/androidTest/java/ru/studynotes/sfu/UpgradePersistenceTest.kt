@@ -62,6 +62,21 @@ class UpgradePersistenceTest {
         assertEquals("legacy history", reopened.notes.single().ocrHistory.single().text)
         assertEquals("legacy-history-id", reopened.notes.single().ocrHistory.single().id)
         val oldNote = reopened.notes.single()
+        // A real atomic OCR checkpoint is separate from state.json and original photos.
+        val checkpointStore = ru.studynotes.sfu.ai.plan.PlanOcrJournalStore(ctx)
+        val checkpoint = ru.studynotes.sfu.ai.plan.PlanOcrJournal("a".repeat(64), true, true, 5)
+        val stateBeforeCheckpoint = file.readBytes()
+        checkpoint.runStage("primary:1", { checkpointStore.write(oldNote.id, checkpoint) },
+            { ru.studynotes.sfu.ai.plan.PlanProtocol.Response("test page", 10, 5) }, { true })
+        val restoredCheckpoint = checkpointStore.read(oldNote.id)!!
+        assertEquals(1, restoredCheckpoint.primaryCount())
+        assertEquals(1, restoredCheckpoint.requests)
+        assertEquals("test page", restoredCheckpoint.cached("primary:1")!!.text)
+        checkpointStore.delete(oldNote.id, checkpoint.id)
+        assertNull(checkpointStore.read(oldNote.id))
+        assertArrayEquals(stateBeforeCheckpoint, file.readBytes())
+        assertArrayEquals(photoBytes, photo.readBytes())
+        assertEquals(oldNote, AppRepository(ctx).noteById(oldNote.id))
         // A newly formatted OCR result must never replace a previously saved final.
         assertEquals(OcrReplacementOutcome.REJECTED, reopened.acceptPlanDraftIfUnchanged(oldNote,
             "legacy final пространства x + 2 = 5", emptyList(), emptyList(), "test", 1))

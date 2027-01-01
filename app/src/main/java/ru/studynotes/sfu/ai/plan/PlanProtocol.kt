@@ -285,7 +285,8 @@ internal object PlanProtocol {
     fun readResponse(reader: BufferedReader, requestId: String = "", checkActive: () -> Unit = {}): String =
         readDetailedResponse(reader, requestId, checkActive).text
 
-    fun readDetailedResponse(reader: BufferedReader, requestId: String = "", checkActive: () -> Unit = {}): Response {
+    fun readDetailedResponse(reader: BufferedReader, requestId: String = "", checkActive: () -> Unit = {},
+                             onLine: () -> Unit = {}): Response {
         val output = StringBuilder()
         val data = StringBuilder()
         var terminal: JSONObject? = null
@@ -319,6 +320,7 @@ internal object PlanProtocol {
         while (true) {
             checkActive()
             val line = reader.readLine() ?: break
+            onLine()
             if (line.isBlank()) {
                 if (handle()) return responseMetadata(output.toString().trim().takeIf { it.isNotBlank() } ?: throw PlanException("Пустой ответ модели."), terminal, evidence)
             } else if (line.startsWith("data:")) {
@@ -328,7 +330,7 @@ internal object PlanProtocol {
             }
         }
         if (handle() && output.isNotBlank()) return responseMetadata(output.toString().trim(), terminal, evidence)
-        throw PlanException("Соединение прервано до response.completed. Черновик не изменен.")
+        throw PlanException("Соединение прервано до response.completed. Черновик не изменен.", "stream_interrupted")
     }
 }
 

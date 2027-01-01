@@ -9,12 +9,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import ru.studynotes.sfu.ai.plan.*
 import ru.studynotes.sfu.model.Note
 import ru.studynotes.sfu.model.PlanOcrDetails
@@ -172,6 +176,7 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
     val context = LocalContext.current
     val client = remember(context) { ChatGptPlanClient(context) }
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     var account by remember { mutableStateOf<PlanAccount?>(null) }
     var loading by remember { mutableStateOf(true) }
     var checking by remember { mutableStateOf(false) }
@@ -179,8 +184,51 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
     var science by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf("") }
+    var failure by remember { mutableStateOf("") }
+    var pending by remember { mutableStateOf<PlanResumeInfo?>(null) }
+    var checkpointUnreadable by remember { mutableStateOf(false) }
+    var restartConfirmation by remember { mutableStateOf(false) }
+
+    fun runRecognition(finishPartial: Boolean = false) {
+        if (busy || checking || loading || checkpointUnreadable) return
+        busy = true
+        failure = ""
+        scope.launch {
+            try {
+                val result = client.recognize(note, review, science, finishPartial) { info = it }
+                onResult(result)
+                // onResult persists the candidate through the existing guarded repository path.
+                // Keep the checkpoint until then, even if the screen is removed by recomposition.
+                withContext(NonCancellable) {
+                    runCatching { client.discardCheckpoint(note.id, result.checkpointId) }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                failure = planError(e) + "\nТекущий черновик не изменён."
+                info = failure
+                try { pending = client.pending(note) }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (readError: Exception) { checkpointUnreadable = true; info += "\n" + planError(readError) }
+            } finally { busy = false }
+        }
+    }
     LaunchedEffect(client) {
-        try { account = client.accounts().firstOrNull { it.active } }
+        try {
+            account = client.accounts().firstOrNull { it.active }
+            if (account?.enabled == true && !account?.model.isNullOrBlank()) {
+                try {
+                    pending = client.pending(note)
+                    pending?.let {
+                        review = it.review; science = it.science
+                        if (it.lastError.isNotBlank()) {
+                            failure = it.lastError + "\nТекущий черновик не изменён."
+                            info = failure
+                        }
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { checkpointUnreadable = true; info = planError(e) }
+            }
+        }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { info = planError(e) }
         finally { loading = false }
@@ -197,7 +245,17 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
                     Text("Аккаунт: ${account?.label}\nМодель: ${account?.model}", fontSize = 13.sp)
                     Text("Страниц: ${note.imagePaths.size}. Фото отправятся напрямую в OpenAI, по одной странице за запрос. Используется лимит ChatGPT, не баланс API.")
                     if (note.draftText.isNotBlank()) Text("Новый результат сохранится отдельно в версиях черновика для сверки.")
-                    Text("Оригиналы и текущий текст сохранятся. Нечитаемые места отмечаются как [неразборчиво].")
+                    Text("Оригиналы и текущий текст сохранятся. Прогресс чтения и сверки хранится отдельно, до завершения операции.")
+                    pending?.let { saved ->
+                        Text("Сохранённый прогресс: чтение ${saved.primary}/${saved.total} · сверка ${saved.audited}/${saved.total} · попыток: ${saved.requests}.",
+                            fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text("Уже завершённые запросы не повторятся. Не меняй фото, их порядок, модель или аккаунт до завершения.", fontSize = 12.sp)
+                    }
+                    if (pending != null || checkpointUnreadable) {
+                        TextButton(onClick = { restartConfirmation = true }, enabled = !busy && !checking) {
+                            Text("Начать заново")
+                        }
+                    }
                     OutlinedButton(onClick = {
                         checking = true
                         scope.launch {
@@ -213,37 +271,54 @@ internal fun PlanNoteDialog(note: Note, onDismiss: () -> Unit, onResult: (PlanDr
                         }
                     }, enabled = !busy && !checking, modifier = Modifier.fillMaxWidth()) { Text("Проверить сеть OpenAI") }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = review, onCheckedChange = { review = it }, enabled = !busy && !checking)
+                        Checkbox(checked = review, onCheckedChange = { review = it }, enabled = !busy && !checking && pending == null && !checkpointUnreadable)
                         Text("Полная сверка всего текста с фото (1 дополнительный запрос на каждую страницу)", fontSize = 12.sp)
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = science, onCheckedChange = { science = it }, enabled = !busy && !checking)
+                        Checkbox(checked = science, onCheckedChange = { science = it }, enabled = !busy && !checking && pending == null && !checkpointUnreadable)
                         Text("Научный поиск для уточнения терминов и формул (1 дополнительный запрос; подтверждённые подсказки помогут полной сверке)", fontSize = 12.sp)
                     }
                 }
                 if (!loading && account?.enabled == true && !account?.model.isNullOrBlank()) {
-                    Text("План: ${note.imagePaths.size * (if (review) 2 else 1) + (if (science) 1 else 0)} запросов модели, если все стадии доступны. Поиск может включать несколько обращений к источникам.", fontSize = 12.sp)
+                    val remaining = pending?.remaining ?: (note.imagePaths.size * (if (review) 2 else 1) + (if (science) 1 else 0))
+                    Text("Осталось до $remaining запросов модели, если все стадии доступны. Поиск может включать несколько обращений к источникам.", fontSize = 12.sp)
+                    if (pending?.let { it.primary == it.total && it.remaining > 0 } == true && !checkpointUnreadable) {
+                        OutlinedButton(onClick = { runRecognition(finishPartial = true) }, enabled = !busy && !checking,
+                            modifier = Modifier.fillMaxWidth()) { Text("Сохранить без оставшихся проверок") }
+                    }
                 }
                 if (busy || checking || loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (info.isNotBlank()) Text(info, fontSize = 12.sp)
+                if (failure.isNotBlank()) TextButton(onClick = {
+                    clipboard.setText(AnnotatedString("StudyNotesSFU — ошибка распознавания\nМодель: ${account?.model.orEmpty()}\n$failure"))
+                }) { Text("Копировать диагностику ошибки") }
             }
         },
         confirmButton = {
-            Button(onClick = {
-                busy = true
-                scope.launch {
-                    try {
-                        val result = client.recognize(note, review, science) { info = it }
-                        onResult(result)
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { info = planError(e) + " Текущий черновик не изменён." }
-                    finally { busy = false }
-                }
-            }, enabled = !loading && !busy && !checking && account?.enabled == true && !account?.model.isNullOrBlank()) {
-                Text("Распознать")
+            Button(onClick = { runRecognition() }, enabled = !loading && !busy && !checking &&
+                !checkpointUnreadable && account?.enabled == true && !account?.model.isNullOrBlank()) {
+                Text(if (pending != null) "Продолжить" else "Распознать")
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy && !checking) { Text("Отмена") } }
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy && !checking) { Text(if (pending != null) "Закрыть" else "Отмена") } }
+    )
+    if (restartConfirmation) AlertDialog(
+        onDismissRequest = { restartConfirmation = false },
+        title = { Text("Начать распознавание заново?") },
+        text = { Text("Будет удалён только незавершённый промежуточный результат. Все фото, черновики и чистовики сохранятся. Уже выполненные запросы придётся повторить.") },
+        confirmButton = { TextButton(onClick = {
+            restartConfirmation = false
+            checking = true
+            scope.launch {
+                try {
+                    client.discardCheckpoint(note.id)
+                    pending = null; checkpointUnreadable = false; failure = ""; info = "Промежуточный прогресс удалён."
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { info = planError(e) }
+                finally { checking = false }
+            }
+        }) { Text("Начать заново") } },
+        dismissButton = { TextButton(onClick = { restartConfirmation = false }) { Text("Отмена") } }
     )
 }
 
@@ -279,6 +354,7 @@ internal fun PlanOcrDetailsPanel(details: PlanOcrDetails) {
         }
     } else Text("Повторно прочитано: ${details.recheckedPages} стр. · уточнено отметок: ${details.resolvedMarkers} · осталось: ${details.remainingMarkers}", fontSize = 12.sp)
     when (details.reviewStatus) {
+        "skipped_by_user" -> Text("Незавершённая сверка пропущена по твоему выбору.", fontSize = 12.sp)
         "failed" -> Text("Дополнительная перепроверка прервана; первое чтение сохранено.", fontSize = 12.sp)
         "partial_full" -> Text("Часть страниц не прошла полную сверку; для них оставлено первое чтение.", fontSize = 12.sp)
         "limit" -> Text("Сверка остановлена из-за лимита ChatGPT; первое чтение сохранено.", fontSize = 12.sp)
@@ -302,6 +378,7 @@ internal fun PlanOcrDetailsPanel(details: PlanOcrDetails) {
                 }
             }, fontSize = 12.sp)
         }
+        "skipped_by_user" -> Text("Незавершённая научная проверка пропущена.", fontSize = 12.sp)
         "not_requested" -> Text("Научная проверка отключена.", fontSize = 12.sp)
         "unsupported" -> Text("Веб-поиск не разрешён для текущей модели или аккаунта.", fontSize = 12.sp)
         "limit" -> Text("Лимит ChatGPT исчерпан; научная проверка остановлена.", fontSize = 12.sp)
